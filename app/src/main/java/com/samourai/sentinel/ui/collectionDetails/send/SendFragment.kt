@@ -1328,10 +1328,14 @@ class SendFragment : Fragment() {
             outputsColumn.addView(
                 diagramRow(
                     ctx, outputsColumn, name, value, zebra, index % 2 == 1,
-                    iconRes = if (row.kind == TxDiagramRow.Kind.CHANGE) {
-                        R.drawable.ic_tx_change_24dp
-                    } else {
-                        null
+                    // #699: every real output row carries its own marker - a
+                    // payment leaves the wallet, change comes home.
+                    iconRes = when (row.kind) {
+                        TxDiagramRow.Kind.CHANGE ->
+                            R.drawable.ic_tx_change_24dp
+                        TxDiagramRow.Kind.DESTINATION ->
+                            R.drawable.ic_tx_payment_24dp
+                        else -> null
                     },
                 )
             )
@@ -1472,8 +1476,16 @@ class SendFragment : Fragment() {
     // selection (BTC / sats / masked) through the one formatter door,
     // so street mode masks everything here too - the same strings feed
     // the spoken list, so TalkBack masks with the pixels.
+    // #698: the diagram rows' amounts ride the compact door - no unit
+    // suffix, no trailing zeros - so all significant digits fit beside
+    // the name.
     private fun satsText(sats: Long): String =
-        BalanceDisplayFormatter.formatForDisplay(sats, prefsUtil.balanceDisplayMode, prefsUtil.streetMode == true)
+        BalanceDisplayFormatter.formatForDisplay(
+            sats,
+            prefsUtil.balanceDisplayMode,
+            prefsUtil.streetMode == true,
+            diagramStyle = true,
+        )
 
     private fun generateQRCode(uri: String) {
         // Clearing the review publishes an empty string. There is no QR
