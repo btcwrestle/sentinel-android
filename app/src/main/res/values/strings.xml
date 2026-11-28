@@ -571,6 +571,12 @@
     <string name="send_error_no_funds" translatable="false">No spendable coins in this collection</string>
     <string name="send_error_insufficient_funds" translatable="false">More than the spendable balance</string>
     <string name="send_error_cannot_compose" translatable="false">Cannot build a transaction from these inputs</string>
+    <!-- #702: the named refusal for an unpaired Dojo, instead of the vague
+         cannot-compose the ApiNotConfigured throw used to flatten into. -->
+    <string name="send_error_dojo_not_connected" translatable="false">Dojo not connected. Cannot select inputs</string>
+    <!-- #702: neutral advisory while a sync round has input selection
+         quieted; gone once the round lands the honest verdict. -->
+    <string name="send_syncing_input_note" translatable="false">Syncing with the Dojo. Input selection will catch up when the sync finishes.</string>
     <!-- Prev-tx verification fails closed. The sentence does not name the input. -->
     <string name="send_error_prev_tx_unverified" translatable="false">Unable to verify the previous transaction</string>
     <!-- #282: one-time pairing password / backup password entry -->

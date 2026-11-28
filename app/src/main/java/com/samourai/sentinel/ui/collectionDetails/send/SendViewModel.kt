@@ -11,6 +11,7 @@ import com.samourai.sentinel.data.PubKeyCollection
 import com.samourai.sentinel.data.PubKeyModel
 import com.samourai.sentinel.data.Utxo
 import com.samourai.sentinel.core.SentinelState
+import com.samourai.sentinel.core.SyncRoundSignal
 import com.samourai.sentinel.core.SyncState
 import com.samourai.sentinel.core.SyncStateBus
 import com.samourai.sentinel.core.isSyncInFlight
@@ -172,6 +173,14 @@ class SendViewModel : ViewModel() {
         NO_FUNDS,
         INSUFFICIENT_FUNDS,
         CANNOT_COMPOSE,
+        /**
+         * #702: no Dojo is paired, so there is no honest input set to
+         * compose from - the table only mirrors the last sync against
+         * the previous pairing. Composing would throw ApiNotConfigured
+         * out of getAPIUrl, which the compose wall flattened into the
+         * vague cannot-compose refusal; this names the Dojo.
+         */
+        NO_DOJO,
         /** #190: the pinned coins do not cover the amount plus the fee. */
         SELECTION_INSUFFICIENT,
         /** #190: a pinned coin has been marked do-not-spend since it was pinned. */
@@ -212,6 +221,14 @@ class SendViewModel : ViewModel() {
     private val _unsyncedXpubNote = MutableLiveData<String?>(null)
     val unsyncedXpubNote: LiveData<String?> = _unsyncedXpubNote
 
+    /**
+     * #702: the neutral advisory, shown only while a sync round has the
+     * compose verdict quieted. A string resource id; null once an
+     * honest verdict lands. Same shape as freshReview.
+     */
+    private val _roundNotice = MutableLiveData<Int?>(null)
+    val roundNotice: LiveData<Int?> = _roundNotice
+
     private var lastRawUtxos: List<Utxo> = emptyList()
 
     /**
@@ -237,6 +254,17 @@ class SendViewModel : ViewModel() {
     }
 
     private fun block(reason: SpendBlocker): Boolean {
+        // #702: no alarm while the roll call is still running - a
+        // cannot-compose judged a UTXO pool the round is rewriting.
+        // The neutral note says so instead; the round's own table
+        // writes re-run prepareSpend and land the honest verdict.
+        if (shouldBeQuiet(reason, SyncRoundSignal.isRoundInFlight)) {
+            _validSpend.postValue(false)
+            _minerFee.postValue("")
+            _roundNotice.postValue(R.string.send_syncing_input_note)
+            return false
+        }
+        _roundNotice.postValue(null)
         _spendBlocker.postValue(reason)
         _validSpend.postValue(false)
         // #294: a figure computed from input we have just rejected is worse
@@ -426,6 +454,15 @@ class SendViewModel : ViewModel() {
             return block(SpendBlocker.NO_AMOUNT)
         }
 
+        // #702: no Dojo paired, no honest input set - the table only
+        // mirrors the last sync against the previous pairing, and compose
+        // would throw ApiNotConfigured out of getAPIUrl anyway. Before
+        // NO_FUNDS: an unpaired wallet's empty-looking pool is stale by
+        // definition, so "no spendable coins" would be a guess.
+        if (!SentinelState.isDojoEnabled()) {
+            return block(SpendBlocker.NO_DOJO)
+        }
+
         if (utxos.isEmpty()) {
             return block(SpendBlocker.NO_FUNDS)
         }
@@ -508,9 +545,22 @@ class SendViewModel : ViewModel() {
                         _validSpend.postValue(isValid)
                         // #669: the verdict landed - close the window.
                         _composing.postValue(false)
-                        _spendBlocker.postValue(
-                            if (isValid) SpendBlocker.NONE else SpendBlocker.CANNOT_COMPOSE
-                        )
+                        if (isValid) {
+                            _roundNotice.postValue(null)
+                            _spendBlocker.postValue(SpendBlocker.NONE)
+                        } else if (shouldBeQuiet(
+                            SpendBlocker.CANNOT_COMPOSE,
+                            SyncRoundSignal.isRoundInFlight
+                        )) {
+                            // #702: this direct post used to bypass
+                            // block() and flash the vague refusal
+                            // mid-round - the second alarm path.
+                            _validSpend.postValue(false)
+                            _roundNotice.postValue(R.string.send_syncing_input_note)
+                        } else {
+                            _roundNotice.postValue(null)
+                            _spendBlocker.postValue(SpendBlocker.CANNOT_COMPOSE)
+                        }
                     }
                 } catch (e: TransactionComposer.InsufficientSelectionException) {
                     // #190: the pinned coins cover the amount but not the fee.
@@ -1003,3 +1053,12 @@ class SendViewModel : ViewModel() {
         val outpoints: Set<String>,
     )
 }
+
+/**
+ * #702: true when [reason] must stay unnamed because a sync round is
+ * still in flight and its table writes will re-land the verdict. Only
+ * the compose refusal is ever quieted - every form error and every
+ * honest refusal, NO_DOJO included, still speaks.
+ */
+internal fun shouldBeQuiet(reason: SendViewModel.SpendBlocker, roundInFlight: Boolean): Boolean =
+    reason == SendViewModel.SpendBlocker.CANNOT_COMPOSE && roundInFlight

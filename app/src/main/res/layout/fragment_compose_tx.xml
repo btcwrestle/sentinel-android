@@ -120,6 +120,23 @@
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toBottomOf="@+id/computingBar" />
 
+        <!-- #702: neutral note while a sync round has input selection quieted;
+             gone once the round lands the honest verdict. -->
+        <TextView
+            android:id="@+id/roundNote"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="16dp"
+            android:layout_marginTop="8dp"
+            android:layout_marginEnd="16dp"
+            android:gravity="center"
+            android:textColor="@color/white"
+            android:textSize="12sp"
+            android:visibility="gone"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toBottomOf="@+id/computingNote" />
+
         <!-- #190: coin control - which inputs this spend uses (auto vs pinned). -->
         <LinearLayout
             android:id="@+id/coinControlRow"
@@ -132,7 +149,7 @@
             android:orientation="horizontal"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toBottomOf="@+id/computingNote">
+            app:layout_constraintTop_toBottomOf="@+id/roundNote">
 
             <LinearLayout
                 android:layout_width="0dp"

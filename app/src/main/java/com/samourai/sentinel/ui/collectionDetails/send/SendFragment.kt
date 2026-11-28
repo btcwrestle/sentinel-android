@@ -35,6 +35,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.transition.MaterialContainerTransform
 import com.samourai.sentinel.R
 import com.samourai.sentinel.core.SentinelState
+import com.samourai.sentinel.core.SyncRoundSignal
 import com.samourai.sentinel.data.AddressTypes
 import com.samourai.sentinel.data.PubKeyCollection
 import com.samourai.sentinel.data.PubKeyModel
@@ -357,6 +358,13 @@ class SendFragment : Fragment() {
             label.text = note.orEmpty()
             label.visibility = if (note.isNullOrEmpty()) View.GONE else View.VISIBLE
         }
+        // #702: the neutral round note - up while a sync round has the
+        // verdict quieted, gone the moment an honest verdict lands.
+        viewModel.roundNotice.observe(viewLifecycleOwner) { resId ->
+            val note = fragmentSpendBinding.fragmentComposeTx.roundNote
+            note.text = resId?.let { getString(it) }.orEmpty()
+            note.visibility = if (resId == null) View.GONE else View.VISIBLE
+        }
         viewModel.selectableSpendable.observe(viewLifecycleOwner) { showAvailable() }
 
         setUpCoinControl()
@@ -435,7 +443,13 @@ class SendFragment : Fragment() {
                 unsignedScreen.tryClose()
                 when (viewModel.takeSnapshotError()) {
                     SendViewModel.PsbtSnapshotError.REBUILD_IN_FLIGHT ->
-                        toast(R.string.send_psbt_rebuilding)
+                        // #702: a round in flight is the likelier reason
+                        // a rebuild is owed - say that, not "rebuilding".
+                        if (SyncRoundSignal.isRoundInFlight) {
+                            toast(R.string.send_syncing_input_note)
+                        } else {
+                            toast(R.string.send_psbt_rebuilding)
+                        }
                     SendViewModel.PsbtSnapshotError.UNUSABLE ->
                         toast(R.string.send_psbt_unusable)
                     null -> Unit

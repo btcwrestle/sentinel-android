@@ -5,6 +5,7 @@ import com.samourai.sentinel.core.ConnectionIndicator
 import com.samourai.sentinel.core.DojoContact
 import com.samourai.sentinel.core.DojoReachability
 import com.samourai.sentinel.core.SentinelState
+import com.samourai.sentinel.core.SyncRoundSignal
 import com.samourai.sentinel.core.SyncState
 import com.samourai.sentinel.core.SyncStateBus
 import com.samourai.sentinel.data.PubKeyCollection
@@ -638,6 +639,9 @@ class HomeViewModel : ViewModel() {
         // syncState.value in the finally block would still see "Syncing" and
         // clobber the real terminal state.
         var resolved = false
+        // #702: stamp the round live - send stays quiet on any refusal
+        // judged against a UTXO pool this round is about to rewrite.
+        SyncRoundSignal.begin()
         syncState.postValue(SyncState.Syncing(done = 0, total = scoped.total))
 
         // Informational only: annotates the banner, never cancels the sync.
@@ -719,6 +723,8 @@ class HomeViewModel : ViewModel() {
             applyTerminal(SyncRoundTerminal.Kind.COLLECTIONS, decision)
             resolved = true
         } finally {
+            // #702: round over - the verdict may speak again.
+            SyncRoundSignal.end()
             Timber.i("sync round end: syncCollections")
             slowWatchdog.cancel()
             // Guaranteed to run, so the UI can never be left mid-sync.
@@ -969,6 +975,8 @@ class HomeViewModel : ViewModel() {
             val slowWatchdog: Job? = if (inRound.isEmpty()) {
                 null
             } else {
+                // #702: same live stamp, balance round.
+                SyncRoundSignal.begin()
                 syncState.postValue(SyncState.Syncing(done = 0, total = scoped.total))
                 // Informational only - no timeout, since Tor can legitimately be slow.
                 launch {
@@ -1043,6 +1051,8 @@ class HomeViewModel : ViewModel() {
                 applyTerminal(SyncRoundTerminal.Kind.BALANCE, decision)
                 resolved = true
             } finally {
+                // #702: round over - the verdict may speak again.
+                SyncRoundSignal.end()
                 val roundIsSelf = syncRound === self
                 if (roundIsSelf) {
                     syncRound = null
