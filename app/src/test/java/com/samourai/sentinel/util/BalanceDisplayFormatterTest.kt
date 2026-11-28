@@ -69,4 +69,51 @@ class BalanceDisplayFormatterTest {
             BalanceDisplayFormatter.MASKED_TEXT.length <= 3
         )
     }
+
+    /**
+     * #698: the diagram rows' compact amount - Sparrow's own shape.
+     * No unit suffix, no trailing zero padding; every significant
+     * digit kept.
+     */
+    @Test
+    fun diagramStyleTrimsTrailingZerosAndSuffix() {
+        assertEquals(
+            "0.092202",
+            BalanceDisplayFormatter.formatForDisplay(9_220_200L, "BTC", false, diagramStyle = true)
+        )
+        assertEquals(
+            "1.23456789",
+            BalanceDisplayFormatter.formatForDisplay(123_456_789L, "BTC", false, diagramStyle = true)
+        )
+        assertEquals(
+            "123,456,789",
+            BalanceDisplayFormatter.formatForDisplay(123_456_789L, "SATS", false, diagramStyle = true)
+        )
+    }
+
+    /**
+     * #698: street mode still wins over the compact shape - the mask
+     * rides every preference, diagramStyle or not.
+     */
+    @Test
+    fun diagramStyleDoesNotUnmask() {
+        for (pref in listOf("BTC", "SATS", "MASKED", "garbage", null)) {
+            assertEquals(
+                BalanceDisplayFormatter.MASKED_TEXT,
+                BalanceDisplayFormatter.formatForDisplay(123_456_789L, pref, true, diagramStyle = true)
+            )
+        }
+    }
+
+    /**
+     * #698: the compact door must not leak into the ordinary rendering -
+     * the default stays suffixed and zero-padded.
+     */
+    @Test
+    fun defaultStyleIsUnchanged() {
+        assertEquals(
+            "0.09220200 BTC",
+            BalanceDisplayFormatter.formatForDisplay(9_220_200L, "BTC", false)
+        )
+    }
 }

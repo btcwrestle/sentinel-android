@@ -20,12 +20,17 @@
         android:visibility="invisible" />
 
     <!-- QA #666: 14sp -> 12sp, joining the compose/UTXO amount style. -->
+    <!-- #698 QA: the title hugs the row's left edge and the amount rides
+         the right edge - the flex space between them is the air, so a
+         row never reads as one run-on string. #699 adds the 8dp floor
+         after the title: even the squeeze case cannot touch. -->
     <TextView
         android:id="@+id/txDiagramRowName"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:maxLines="1"
         android:paddingStart="4dp"
+        android:paddingEnd="8dp"
         android:textSize="12sp" />
 
     <!-- #635 device QA: row names never yield width - the value column
@@ -36,6 +41,7 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
+        android:gravity="end"
         android:ellipsize="end"
         android:maxLines="1"
         android:textSize="12sp" />

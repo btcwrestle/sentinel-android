@@ -152,11 +152,16 @@
 
                         <!-- #644 slice 3: decorative connectors - the card's
                              contentDescription speaks the whole diagram. -->
+                        <!-- #699 QA: the connector canvas is a fixed 40dp strip,
+                             not a weighted third of the card - the arms draw
+                             edge to axis over a third of the run, and the freed
+                             width goes to the text columns either side.
+                             TxDiagramLinks.kt is unchanged: it draws to
+                             whatever width it is given. -->
                         <com.samourai.sentinel.ui.collectionDetails.send.TxDiagramLinks
                             android:id="@+id/txDiagramLinks"
-                            android:layout_width="0dp"
+                            android:layout_width="40dp"
                             android:layout_height="match_parent"
-                            android:layout_weight="1"
                             android:importantForAccessibility="no" />
 
                         <LinearLayout
