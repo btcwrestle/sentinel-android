@@ -7,12 +7,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * #702: the quiet rule. A compose refusal posted while a sync round is
- * still running was judged against a UTXO pool that round is rewriting,
- * so it stays unnamed; the round's own table writes re-run prepareSpend
- * and land the honest verdict. Nothing else is ever quieted: the Dojo
- * refusal speaks, every form error speaks, and the compose refusal
- * speaks once no round is in flight.
+ * #702/#704: the quiet rule. A pool-derived verdict posted while a sync
+ * round is still running was judged against a UTXO pool that round is
+ * rewriting - the compose refusal and the no-funds and
+ * insufficient-funds reads - so it stays unnamed; the round's own table
+ * writes re-run prepareSpend and land the honest verdict. Nothing else
+ * is ever quieted: the Dojo refusal speaks, every form error speaks,
+ * the selection refusals speak, and the pool-derived verdicts speak
+ * once no round is in flight.
  */
 class SpendBlockerQuietTest {
 
@@ -33,17 +35,50 @@ class SpendBlockerQuietTest {
     }
 
     @Test
-    fun formAndFundErrorsAreNeverQuiet() {
+    fun formErrorsAreNeverQuiet() {
         listOf(
             SpendBlocker.NONE,
             SpendBlocker.NO_ADDRESS,
             SpendBlocker.INVALID_ADDRESS,
             SpendBlocker.WRONG_NETWORK,
             SpendBlocker.NO_AMOUNT,
+        ).forEach { blocker ->
+            assertFalse(shouldBeQuiet(blocker, roundInFlight = true))
+        }
+    }
+
+    @Test
+    fun selectionAndFeeErrorsAreNeverQuiet() {
+        listOf(
+            SpendBlocker.SELECTION_INSUFFICIENT,
+            SpendBlocker.SELECTION_BLOCKED,
+            SpendBlocker.SELECTION_MISSING,
+            SpendBlocker.INVALID_FEE,
+            SpendBlocker.DESTINATION_UNVERIFIED,
+        ).forEach { blocker ->
+            assertFalse(shouldBeQuiet(blocker, roundInFlight = true))
+        }
+    }
+
+    @Test
+    fun poolReadsAreQuietWhileARoundRuns() {
+        listOf(
+            SpendBlocker.CANNOT_COMPOSE,
             SpendBlocker.NO_FUNDS,
             SpendBlocker.INSUFFICIENT_FUNDS,
         ).forEach { blocker ->
-            assertFalse(shouldBeQuiet(blocker, roundInFlight = true))
+            assertTrue(shouldBeQuiet(blocker, roundInFlight = true))
+        }
+    }
+
+    @Test
+    fun poolReadsSpeakOnceNoRoundIsInFlight() {
+        listOf(
+            SpendBlocker.CANNOT_COMPOSE,
+            SpendBlocker.NO_FUNDS,
+            SpendBlocker.INSUFFICIENT_FUNDS,
+        ).forEach { blocker ->
+            assertFalse(shouldBeQuiet(blocker, roundInFlight = false))
         }
     }
 

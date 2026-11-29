@@ -222,9 +222,9 @@ class SendViewModel : ViewModel() {
     val unsyncedXpubNote: LiveData<String?> = _unsyncedXpubNote
 
     /**
-     * #702: the neutral advisory, shown only while a sync round has the
-     * compose verdict quieted. A string resource id; null once an
-     * honest verdict lands. Same shape as freshReview.
+     * #702/#704: the neutral advisory, shown only while a sync round
+     * has a pool-derived verdict held. A string resource id; null once
+     * an honest verdict lands. Same shape as freshReview.
      */
     private val _roundNotice = MutableLiveData<Int?>(null)
     val roundNotice: LiveData<Int?> = _roundNotice
@@ -232,10 +232,11 @@ class SendViewModel : ViewModel() {
     private var lastRawUtxos: List<Utxo> = emptyList()
 
     /**
-     * #679: a selection verdict is being held because the pool was read
-     * mid-round. Set only on the hold path; cleared at the top of every
-     * prepareSpend. The bus observer re-renders when the round ends -
-     * a failed round rewrites nothing, so the dao may never re-emit.
+     * #679/#704: a verdict is being held because the pool was read
+     * mid-round - a Missing selection, a quieted pool verdict, or a
+     * held success. Cleared at the top of every prepareSpend. The bus
+     * observer re-renders when the round ends - a failed round
+     * rewrites nothing, so the dao may never re-emit.
      */
     private var verdictHeld = false
 
@@ -259,6 +260,10 @@ class SendViewModel : ViewModel() {
         // The neutral note says so instead; the round's own table
         // writes re-run prepareSpend and land the honest verdict.
         if (shouldBeQuiet(reason, SyncRoundSignal.isRoundInFlight)) {
+            // #704: arm the hold - a failed round rewrites nothing, so
+            // the dao may never re-emit; without the arm this advisory
+            // would hang past the round's end.
+            verdictHeld = true
             _validSpend.postValue(false)
             _minerFee.postValue("")
             _roundNotice.postValue(R.string.send_syncing_input_note)
@@ -542,23 +547,26 @@ class SendViewModel : ViewModel() {
                     )
                     withContext(Dispatchers.Main) {
                         if (generation != spendGeneration) return@withContext
-                        _validSpend.postValue(isValid)
                         // #669: the verdict landed - close the window.
                         _composing.postValue(false)
-                        if (isValid) {
-                            _roundNotice.postValue(null)
-                            _spendBlocker.postValue(SpendBlocker.NONE)
-                        } else if (shouldBeQuiet(
-                            SpendBlocker.CANNOT_COMPOSE,
-                            SyncRoundSignal.isRoundInFlight
-                        )) {
-                            // #702: this direct post used to bypass
-                            // block() and flash the vague refusal
-                            // mid-round - the second alarm path.
+                        // #704: the success post is a pool-derived
+                        // verdict too, so it is held with the refusals
+                        // while a round runs - or the ready flash
+                        // flickers against every half-written snapshot
+                        // the round re-emits. The bus observer re-renders
+                        // when the round ends.
+                        if (SyncRoundSignal.isRoundInFlight) {
+                            verdictHeld = true
                             _validSpend.postValue(false)
+                            _minerFee.postValue("")
                             _roundNotice.postValue(R.string.send_syncing_input_note)
+                            return@withContext
+                        }
+                        _roundNotice.postValue(null)
+                        _validSpend.postValue(isValid)
+                        if (isValid) {
+                            _spendBlocker.postValue(SpendBlocker.NONE)
                         } else {
-                            _roundNotice.postValue(null)
                             _spendBlocker.postValue(SpendBlocker.CANNOT_COMPOSE)
                         }
                     }
@@ -1055,10 +1063,15 @@ class SendViewModel : ViewModel() {
 }
 
 /**
- * #702: true when [reason] must stay unnamed because a sync round is
- * still in flight and its table writes will re-land the verdict. Only
- * the compose refusal is ever quieted - every form error and every
- * honest refusal, NO_DOJO included, still speaks.
+ * #702/#704: true when [reason] must stay silent because a sync round
+ * is still in flight and its table writes will re-land the verdict.
+ * The pool-derived verdicts are held - the compose refusal and the
+ * no-funds and insufficient-funds reads of the pool it is rewriting.
+ * Every form error and every honest refusal, NO_DOJO included, speaks.
  */
-internal fun shouldBeQuiet(reason: SendViewModel.SpendBlocker, roundInFlight: Boolean): Boolean =
-    reason == SendViewModel.SpendBlocker.CANNOT_COMPOSE && roundInFlight
+internal fun shouldBeQuiet(reason: SendViewModel.SpendBlocker, roundInFlight: Boolean): Boolean {
+    if (!roundInFlight) return false
+    return reason == SendViewModel.SpendBlocker.CANNOT_COMPOSE ||
+        reason == SendViewModel.SpendBlocker.NO_FUNDS ||
+        reason == SendViewModel.SpendBlocker.INSUFFICIENT_FUNDS
+}
