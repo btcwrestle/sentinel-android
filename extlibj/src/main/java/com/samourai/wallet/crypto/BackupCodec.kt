@@ -108,16 +108,28 @@ object BackupCodec {
         validateLegacyEnvelope(json, rawPayload)
     }
 
+    private data class CurrentEnvelopeParams(
+        val memoryKiB: Int,
+        val iterations: Int,
+        val parallelism: Int,
+        val salt: ByteArray,
+        val blob: ByteArray,
+    )
+
     private fun validateCurrentEnvelope(json: JSONObject, rawPayload: String) {
+        parseCurrentEnvelope(json, rawPayload)
+    }
+
+    private fun parseCurrentEnvelope(json: JSONObject, rawPayload: String): CurrentEnvelopeParams {
         if (json.opt("kdf") as? String != KDF_ARGON2ID) {
             throw BackupCorruptException("Unsupported backup KDF")
         }
         val memoryKiB = intField(json, "memoryKiB") ?: -1
         val iterations = intField(json, "iterations") ?: -1
         val parallelism = intField(json, "parallelism") ?: -1
-        if (memoryKiB < 8 * 1024 || memoryKiB > 256 * 1024 ||
-            iterations < 1 || iterations > 8 ||
-            parallelism != 1
+        if (memoryKiB < 8 * 1024 || memoryKiB > Argon2Kdf.BACKUP_MEMORY_KIB ||
+            iterations < 1 || iterations > Argon2Kdf.BACKUP_ITERATIONS ||
+            parallelism < 1 || parallelism > Argon2Kdf.BACKUP_PARALLELISM
         ) {
             throw BackupCorruptException("Unsupported backup KDF profile")
         }
@@ -131,6 +143,7 @@ object BackupCodec {
         if (blob.size < GCM_MIN_BYTES) {
             throw BackupCorruptException("Truncated backup payload")
         }
+        return CurrentEnvelopeParams(memoryKiB, iterations, parallelism, salt, blob)
     }
 
     private fun validateLegacyEnvelope(json: JSONObject, rawPayload: String) {
@@ -177,34 +190,18 @@ object BackupCodec {
     }
 
     private fun decryptCurrent(json: JSONObject, password: String): String {
-        if (json.optString("kdf") != KDF_ARGON2ID) {
-            throw BackupDecryptException("Unsupported backup KDF")
-        }
-        val memoryKiB = json.optInt("memoryKiB", -1)
-        val iterations = json.optInt("iterations", -1)
-        val parallelism = json.optInt("parallelism", -1)
-        if (memoryKiB < 8 * 1024 || memoryKiB > 256 * 1024 ||
-            iterations < 1 || iterations > 8 ||
-            parallelism != 1
-        ) {
-            throw BackupDecryptException("Unsupported backup KDF profile")
-        }
-        val salt = decodeStrictBase64(json.optString("salt"))
-        val blob = decodeStrictBase64(json.optString("payload"))
-        if (salt.size < 16 || salt.size > 64) {
-            throw BackupDecryptException("Unsupported backup salt")
-        }
+        val params = parseCurrentEnvelope(json, json.optString("payload"))
         val passwordChars = password.toCharArray()
         val key = Argon2Kdf.derive(
             passwordChars,
-            salt,
-            memoryKiB,
-            iterations,
-            parallelism,
+            params.salt,
+            params.memoryKiB,
+            params.iterations,
+            params.parallelism,
             AesGcm.KEY_LEN
         )
         try {
-            val plain = AesGcm.decrypt(key, blob)
+            val plain = AesGcm.decrypt(key, params.blob)
             return String(plain, Charsets.UTF_8)
         } catch (e: AuthTagException) {
             throw BackupDecryptException("Authentication check failed", e)

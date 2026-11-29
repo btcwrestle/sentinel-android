@@ -103,6 +103,9 @@ class ImportBackUpActivity : SentinelActivity() {
     /** #355/#358: waiting room for the import Argon2id runs. */
     private val kdfOverlay by lazy { KdfProgressOverlay(this) }
 
+    internal var sentinelDecryptor: (String, String) -> Triple<ArrayList<PubKeyCollection>?, JSONObject, JSONObject?> =
+        { payloadText, password -> ExportImportUtil().decryptSentinel(payloadText, password) }
+
     /** #404: the preview line's date format - local locale, local timezone. */
     private val backupPreviewDateFormat by lazy {
         SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
@@ -504,10 +507,13 @@ class ImportBackUpActivity : SentinelActivity() {
                     var payload: Triple<ArrayList<PubKeyCollection>?, JSONObject, JSONObject?>? = null
                     val payloadText = payloadObject.toString()
                     val password = binding.importPasswordInput.text.toString()
+                    val decryptor = sentinelDecryptor
                     try {
                         payload = withContext(Dispatchers.IO) {
-                            ExportImportUtil().decryptSentinel(payloadText, password)
+                            decryptor(payloadText, password)
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: BackupCorruptException) {
                         binding.importPasswordInputLayout.error =
                             getString(R.string.backup_damaged_or_incomplete)
@@ -515,11 +521,14 @@ class ImportBackUpActivity : SentinelActivity() {
                         // #282: inline, on the field, with the text kept.
                         binding.importPasswordInputLayout.error =
                             getString(R.string.backup_password_wrong)
+                    } finally {
+                        kdfOverlay.dismiss()
+                        if (payload == null) {
+                            setImportBusy(false)
+                        }
                     }
 
-                    kdfOverlay.dismiss()
                     if (payload == null) {
-                        setImportBusy(false)
                         return@launch
                     }
                     // #471: bound what a decrypted backup may write,
