@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.View
 import android.view.View.GONE
@@ -57,6 +58,7 @@ import android.os.SystemClock
 import com.samourai.sentinel.ui.utils.shouldAdmitScan
 import com.samourai.sentinel.ui.utils.showFloatingSnackBar
 import com.samourai.sentinel.ui.utils.startDocumentPickerForResult
+import com.samourai.sentinel.ui.utils.ZebraStripedAddress
 import com.samourai.sentinel.util.BalanceDisplayFormatter
 import com.samourai.sentinel.util.FormatsUtil
 import com.samourai.sentinel.util.MonetaryUtil
@@ -1358,6 +1360,7 @@ class SendFragment : Fragment() {
             outputsColumn.addView(
                 diagramRow(
                     ctx, outputsColumn, name, value, zebra, index % 2 == 1,
+                    address = row.address,
                     // #699: every real output row carries its own marker - a
                     // payment leaves the wallet, change comes home.
                     iconRes = when (row.kind) {
@@ -1469,6 +1472,7 @@ class SendFragment : Fragment() {
         zebra: Int,
         tinted: Boolean,
         iconRes: Int? = null,
+        address: String? = null,
     ): View {
         val view = layoutInflater.inflate(R.layout.item_tx_diagram_row, container, false)
         view.findViewById<TextView>(R.id.txDiagramRowName).text = name
@@ -1481,6 +1485,33 @@ class SendFragment : Fragment() {
             val icon = view.findViewById<ImageView>(R.id.txDiagramRowIcon)
             icon.visibility = View.VISIBLE
             icon.setImageDrawable(ContextCompat.getDrawable(ctx, iconRes))
+        }
+        // #635: the tap-to-reveal zebra line - gone until the row's
+        // own tap flips it, tap toggles both ways. Street mode does
+        // not force this closed: the tap is explicit intent, the same
+        // gesture the user unmasks balances with. The spans only
+        // recolor, so the spoken string is the true plain address;
+        // announceForAccessibility says it aloud when it opens.
+        val reveal = view.findViewById<TextView>(R.id.txDiagramRowAddress)
+        if (address == null) {
+            reveal.visibility = View.GONE
+        } else {
+            reveal.text = ZebraStripedAddress.stripe(ctx, address)
+            view.setOnClickListener {
+                reveal.visibility =
+                    if (reveal.visibility == View.VISIBLE) View.GONE
+                    else View.VISIBLE
+                reveal.announceForAccessibility(address)
+            }
+            // a ripple so the row reads as tappable, not accidental
+            val ripple = TypedValue()
+            ctx.theme.resolveAttribute(
+                android.R.attr.selectableItemBackground, ripple, true
+            )
+            if (ripple.resourceId != 0) {
+                view.background =
+                    ContextCompat.getDrawable(ctx, ripple.resourceId)
+            }
         }
         return view
     }

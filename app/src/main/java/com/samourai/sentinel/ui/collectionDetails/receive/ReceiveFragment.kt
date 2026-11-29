@@ -55,6 +55,7 @@ import com.samourai.sentinel.ui.views.confirm
 import com.samourai.sentinel.util.FormatsUtil
 import com.samourai.sentinel.util.receivePathFor
 import com.samourai.sentinel.ui.collectionDetails.send.pubIsCrossNetwork
+import com.samourai.sentinel.ui.utils.ZebraStripedAddress
 import com.samourai.wallet.segwit.SegwitAddress
 import com.samourai.wallet.util.XPUB
 import org.bitcoinj.core.Address
@@ -308,7 +309,12 @@ class ReceiveFragment : Fragment() {
         display?.getSize(size)
         val imgWidth = size.x - 200
         val addr = getAddress()
-        receiveAddressText.text = addr
+        // #635: always-on zebra here - the address is the point of
+        // this screen. All .text consumers read the plain string
+        // back; the spans only recolor, never rewrite.
+        receiveAddressText.text =
+            if (addr.isEmpty()) addr
+            else ZebraStripedAddress.stripe(requireContext(), addr)
 
         try {
             val amount = NumberFormat.getInstance(Locale.US).parse(btcEditText.getText().toString().trim { it <= ' ' })
