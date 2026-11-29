@@ -152,6 +152,18 @@ class URQRView : View {
     private var onFramesFailed: (() -> Unit)? = null
 
     /**
+     * Test seams, not for production callers. A superseding build normally
+     * cancels the encode in flight AND stops it through the generation
+     * counter; switching the cancel off lets a test see that the counter
+     * alone keeps a stale build from landing or running on.
+     */
+    @Volatile
+    var cancelSupersededBuilds = true
+
+    /** Frames encoded since creation, for the same tests. */
+    val framesEncoded = java.util.concurrent.atomic.AtomicInteger()
+
+    /**
      * #706: called on the main thread once the frames of the latest
      * content are built and the loop is running. Not called for a
      * build that was superseded, cancelled or failed.
@@ -206,7 +218,7 @@ class URQRView : View {
     //until the new ones land, so the card does not blink.
     private fun makeUR(keepFrames: Boolean = false) {
         val gen = ++generation
-        encodeJob?.cancel()
+        if (cancelSupersededBuilds) encodeJob?.cancel()
         encodeJob = null
         if (!keepFrames) {
             stopLoop()
@@ -232,6 +244,7 @@ class URQRView : View {
                         1
                     )
                     frames.add(qrCodeEncoder.encodeAsBitmap())
+                    framesEncoded.incrementAndGet()
                 } else if (encoder.seqLen > MAX_FRAMES) {
                     // A payload this large would hold hundreds of bitmaps.
                     failed = true
@@ -248,6 +261,7 @@ class URQRView : View {
                             margin
                         )
                         frames.add(qrCodeEncoder.encodeAsBitmap())
+                        framesEncoded.incrementAndGet()
                     }
                 }
             } catch (e: CancellationException) {

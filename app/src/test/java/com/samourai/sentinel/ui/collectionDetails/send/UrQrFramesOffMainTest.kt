@@ -7,6 +7,7 @@ import com.invertedx.hummingbird.URQRView
 import com.sparrowwallet.hummingbird.UR
 import com.sparrowwallet.hummingbird.registry.RegistryType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -74,5 +75,92 @@ class UrQrFramesOffMainTest {
             Thread.sleep(10)
         }
         assertEquals(1, ready)
+    }
+
+    private fun tinyUr(seed: Int): UR =
+        UR.fromBytes(RegistryType.CRYPTO_PSBT.type, ByteArray(10) { (it + seed).toByte() })
+
+    private fun settle(ms: Long = 400) {
+        val until = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < until) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+    }
+
+    @Test
+    fun `the swap-in check alone refuses a superseded build's hand-back`() {
+        // Cancellation off: only the generation check stands between the
+        // stale hand-back and the screen.
+        val qr = view()
+        qr.cancelSupersededBuilds = false
+        var ready = 0
+        qr.setOnFramesReadyListener { ready++ }
+        qr.maxFragmentLength = 40
+        qr.setContent(tinyUr(1))
+        qr.setContent(tinyUr(2))
+        settle()
+        assertEquals(1, ready)
+    }
+
+    @Test
+    fun `the in-loop check alone stops a superseded build from encoding on`() {
+        val qr = view()
+        qr.cancelSupersededBuilds = false
+        var ready = 0
+        qr.setOnFramesReadyListener { ready++ }
+        qr.maxFragmentLength = 40
+        val big = UR.fromBytes(RegistryType.CRYPTO_PSBT.type, ByteArray(5000) { (it * 7).toByte() })
+        val total = com.sparrowwallet.hummingbird.UREncoder(big, 40, 10, 0).seqLen
+        assertTrue("fixture needs many frames: $total", total in 60..URQRView.MAX_FRAMES)
+        qr.setContent(big)
+        qr.setContent(tinyUr(3))
+        settle(1000)
+        assertEquals(1, ready)
+        // The tiny build encoded one frame; the stale one stopped well short of all of its own.
+        assertTrue("encoded ${qr.framesEncoded.get()} of $total + 1", qr.framesEncoded.get() < total / 2)
+    }
+
+    @Test
+    fun `a payload over the frame cap reports failure and never ready`() {
+        val qr = view()
+        var ready = 0
+        var failed = 0
+        qr.setOnFramesReadyListener { ready++ }
+        qr.setOnFramesFailedListener { failed++ }
+        qr.maxFragmentLength = 40
+        val huge = UR.fromBytes(RegistryType.CRYPTO_PSBT.type, ByteArray(40_000) { it.toByte() })
+        assertTrue(com.sparrowwallet.hummingbird.UREncoder(huge, 40, 10, 0).seqLen > URQRView.MAX_FRAMES)
+        qr.setContent(huge)
+        idleUntil { failed > 0 }
+        settle(100)
+        assertEquals(1, failed)
+        assertEquals(0, ready)
+        assertEquals(0, qr.framesEncoded.get())
+    }
+
+    @Test
+    fun `clear cancels the build in flight and forgets the content`() {
+        val qr = view()
+        var ready = 0
+        qr.setOnFramesReadyListener { ready++ }
+        qr.maxFragmentLength = 40
+        qr.setContent(bigUr(3))
+        qr.clear()
+        settle(600)
+        assertEquals(0, ready)
+        assertEquals(null, qr.getUR())
+    }
+
+    @Test
+    fun `a superseded build never reports failure either`() {
+        val qr = view()
+        var failed = 0
+        qr.setOnFramesFailedListener { failed++ }
+        qr.maxFragmentLength = 40
+        qr.setContent(UR.fromBytes(RegistryType.CRYPTO_PSBT.type, ByteArray(40_000) { it.toByte() }))
+        qr.setContent(tinyUr(4))
+        settle(500)
+        assertEquals(0, failed)
     }
 }
