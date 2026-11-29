@@ -148,7 +148,7 @@ class ExplicitSelectionComposeTest {
                         inputUtxos = arrayListOf(foreign),
                         inputAddress = wallet.externalAddress,
                         inputFee = 1000L,
-                        inputAmount = 50_000.0,
+                        inputAmountSats = 50_000L,
                         explicitSelection = true
                     )
                     fail("a pinned coin outside the account must not be dropped silently")
@@ -169,7 +169,7 @@ class ExplicitSelectionComposeTest {
                     inputUtxos = arrayListOf(wallet.funded(1_000_000L, 0).utxo),
                     inputAddress = wallet.externalAddress,
                     inputFee = 1000L,
-                    inputAmount = 50_000.0
+                    inputAmountSats = 50_000L
                 )
                 assertFalse(ok)
             }
@@ -190,7 +190,7 @@ class ExplicitSelectionComposeTest {
                         inputUtxos = arrayListOf(wallet.funded(1_000_000L, 0).utxo),
                         inputAddress = wallet.changeAddress(),
                         inputFee = 1000L,
-                        inputAmount = 50_000.0
+                        inputAmountSats = 50_000L
                     )
                     fail("a destination equal to the change address must be refused")
                 } catch (expected: TransactionComposer.ComposeException) {
@@ -215,7 +215,7 @@ class ExplicitSelectionComposeTest {
                         inputUtxos = arrayListOf(wallet.funded(1_000_000L, 0).utxo),
                         inputAddress = wallet.changeAddress(),
                         inputFee = 1000L,
-                        inputAmount = 1_000_000.0
+                        inputAmountSats = 1_000_000L
                     )
                     fail("a spend-all to the wallet's own change address must be refused")
                 } catch (expected: TransactionComposer.ComposeException) {
@@ -238,7 +238,7 @@ class ExplicitSelectionComposeTest {
                         inputUtxos = ArrayList(utxos.map { it.utxo }),
                         inputAddress = wallet.externalAddress,
                         inputFee = 1000L,
-                        inputAmount = amountSats.toDouble(),
+                        inputAmountSats = amountSats,
                         explicitSelection = true
                     )
                     fail("expected InsufficientSelectionException")
@@ -263,7 +263,7 @@ class ExplicitSelectionComposeTest {
                     inputUtxos = ArrayList(utxos.map { it.utxo }),
                     inputAddress = wallet.externalAddress,
                     inputFee = 1000L,
-                    inputAmount = amountSats.toDouble(),
+                    inputAmountSats = amountSats,
                     explicitSelection = explicit
                 )
                 assertTrue(ok)

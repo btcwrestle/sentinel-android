@@ -116,6 +116,7 @@
                             android:layout_height="wrap_content"
                             android:imeOptions="flagNoPersonalizedLearning"
                             android:inputType="number|textMultiLine"
+                            android:maxLength="32"
                             android:textSize="14sp" />
 
                     </com.google.android.material.textfield.TextInputLayout>
@@ -137,6 +138,7 @@
                             android:layout_height="wrap_content"
                             android:imeOptions="flagNoPersonalizedLearning"
                             android:inputType="number|textMultiLine"
+                            android:maxLength="32"
                             android:textSize="14sp" />
 
                     </com.google.android.material.textfield.TextInputLayout>
@@ -229,20 +231,39 @@
                 app:trackColor="@color/md_grey_400"
                 app:trackThickness="4dp" />
 
-            <!-- #706: match_parent - at 0dp in this vertical strip the
-                 line was zero wide and never showed. -->
-            <TextView
-                android:id="@+id/computingNote"
+            <!-- #612/#706: the line under the bar - "Calculating..." /
+                 "Composing..." while it works, or why a Dojo or prev-tx
+                 failure stopped the compose, with Retry. One row: the bar
+                 above is the only progress indicator. -->
+            <LinearLayout
+                android:id="@+id/composeStatusRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="@dimen/fab_margin"
-                android:layout_marginTop="4dp"
                 android:layout_marginEnd="@dimen/fab_margin"
-                android:gravity="center"
-                android:text="@string/send_computing"
-                android:textColor="@color/md_grey_400"
-                android:textSize="12sp"
-                android:visibility="gone" />
+                android:layout_marginTop="4dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/composeStatusText"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:textColor="@color/md_grey_400"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/composeRetryBtn"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/send_retry"
+                    android:visibility="gone" />
+
+            </LinearLayout>
 
             <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
                 style="@style/Widget.MaterialComponents.ExtendedFloatingActionButton.Icon"

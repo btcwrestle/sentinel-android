@@ -1,5 +1,6 @@
 package com.samourai.sentinel.ui.collectionDetails.send
 
+import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
@@ -16,6 +17,7 @@ import com.samourai.sentinel.core.SyncState
 import com.samourai.sentinel.core.SyncStateBus
 import com.samourai.sentinel.core.isSyncInFlight
 import com.samourai.sentinel.data.db.dao.UtxoDao
+import com.samourai.sentinel.data.repository.PubSyncHealth
 import com.samourai.wallet.psbt.PSBT
 import org.bouncycastle.util.encoders.Hex
 import com.samourai.sentinel.send.FeeUtil
@@ -43,8 +45,24 @@ class SendViewModel : ViewModel() {
     private val utxos: ArrayList<Utxo> = arrayListOf()
     private val selectedUtxos: ArrayList<Utxo> = arrayListOf()
     private var address: String = ""
-    private var amount: Double = 0.0
-    private var enteredAmount: Double = 0.0
+    /** #612: whole sats, never a Double. */
+    private var amountSats: Long = 0L
+    private var enteredAmountSats: Long = 0L
+
+    /**
+     * #612: set by tapping the available total, cleared by any edit of the
+     * amount and by an account change. While set, compose spends every
+     * spendable coin it is given to one output and ignores [amountSats].
+     */
+    private var spendAll = false
+
+    /**
+     * #612: what a spend-all actually sends (the coins' total minus the
+     * miner fee), so the BTC field can show it. Null when the last compose
+     * was not a spend-all or did not succeed.
+     */
+    private val _spendAllSentSats = MutableLiveData<Long?>(null)
+    val spendAllSentSats: LiveData<Long?> = _spendAllSentSats
     var job: Job? = null
     private var selectedFee = 0L
 
@@ -181,7 +199,8 @@ class SendViewModel : ViewModel() {
          * compose from - the table only mirrors the last sync against
          * the previous pairing. Composing would throw ApiNotConfigured
          * out of getAPIUrl, which the compose wall flattened into the
-         * vague cannot-compose refusal; this names the Dojo.
+         * vague cannot-compose refusal; this names the Dojo. Trying again
+         * cannot succeed until a Dojo is paired (#612), so no Retry.
          */
         NO_DOJO,
         /** #190: the pinned coins do not cover the amount plus the fee. */
@@ -200,7 +219,28 @@ class SendViewModel : ViewModel() {
          * not been re-derived and matched (walk exhausted, derivation
          * mismatch, or a walk still in flight).
          */
-        DESTINATION_UNVERIFIED
+        DESTINATION_UNVERIFIED,
+        /**
+         * #612: the Dojo answered, but an input's previous transaction did
+         * not verify. The screen offers Retry.
+         */
+        PREV_TX_UNVERIFIED,
+        /**
+         * #612: the Dojo could not be reached, or would not serve the
+         * previous transactions (a login the refresh could not renew, a
+         * server error). The screen offers Retry.
+         */
+        DOJO_UNREACHABLE,
+        /**
+         * #612: a compose is running. Set when the job starts, so a stale
+         * reason from the last compose is cleared and the screen can say
+         * it is still working (the prev-tx fetches take a few seconds per
+         * coin over Tor).
+         */
+        COMPOSING;
+
+        /** #612: a failure that trying again can fix, so the screen offers Retry. */
+        val canRetry: Boolean get() = this == PREV_TX_UNVERIFIED || this == DOJO_UNREACHABLE
     }
 
     /** #566: [makeTx] did not take a snapshot. */
@@ -215,8 +255,19 @@ class SendViewModel : ViewModel() {
     val spendBlocker: LiveData<SpendBlocker> = _spendBlocker
 
     /**
-     * Set while at least one XPUB in this account failed its last sync.
-     * Null when every XPUB here synced, so the screen keeps its own figure.
+     * #612: the Total available amount figure, taken from the same coin
+     * list compose spends: this account's UTXO rows, without coins of an
+     * XPUB whose last sync failed and without do-not-spend coins.
+     *
+     * It used to be published only while an XPUB was hidden, and the
+     * screen otherwise showed the synced PubKeyModel balances minus the
+     * stored do-not-spend amounts. A sync writes those balances key by
+     * key before it saves the UTXO rows, and a mark on a coin that has
+     * since been spent kept subtracting its stored amount, so the figure
+     * and the coins disagreed. A do-not-spend mark only counts here while
+     * its coin is still in the pool.
+     *
+     * Null until this account's coins have loaded.
      */
     private val _selectableSpendable = MutableLiveData<Long?>(null)
     val selectableSpendable: LiveData<Long?> = _selectableSpendable
@@ -257,6 +308,9 @@ class SendViewModel : ViewModel() {
         }
     }
 
+    /** #612: the XPUBs hidden by the last [applySelectableUtxos]. */
+    private var lastHiddenPubs: Set<String> = emptySet()
+
     private fun block(reason: SpendBlocker): Boolean {
         // #702: no alarm while the roll call is still running - a
         // cannot-compose judged a UTXO pool the round is rewriting.
@@ -282,7 +336,8 @@ class SendViewModel : ViewModel() {
             _minerFee.postValue("")
         }
         // #669: a refusal is a verdict - the compose window is over.
-        _composing.postValue(false)
+        // COMPOSING is the opposite: it opens the window (#612).
+        if (reason != SpendBlocker.COMPOSING) _composing.postValue(false)
         return false
     }
 
@@ -337,6 +392,15 @@ class SendViewModel : ViewModel() {
         return true
     }
 
+    /**
+     * #612: whether "Use automatic selection" has anything to do. With no
+     * coins pinned, selection is already automatic and [clearPinnedSelection]
+     * changes nothing, so the picker disables the button instead of showing
+     * a tap that looks like it might help.
+     */
+    val canClearPinnedSelection: Boolean
+        get() = !_pinnedOutpoints.value.isNullOrEmpty()
+
     /** #190: back to automatic selection. */
     fun clearPinnedSelection() {
         if (_pinnedOutpoints.value.isNullOrEmpty()) return
@@ -345,30 +409,34 @@ class SendViewModel : ViewModel() {
     }
 
     /** Spendable total, excluding anything marked do-not-spend. */
-    private fun spendableSats(): Long =
-        utxos.filter { !UtxoMetaUtil.has(it) }.sumOf { it.value ?: 0L }
+    private fun spendableSats(): Long = spendableTotal(utxos) { UtxoMetaUtil.has(it) }
 
 
     init {
-        //Listen for the miner fee change from TransactionComposer
+        // #612: the composer still announces each fee on this channel. The
+        // figure is published with the compose verdict instead (see
+        // prepareSpend), so a compose that a newer one replaced cannot
+        // paint its fee. Draining keeps the composer from waiting here.
         viewModelScope.launch {
-            for (value in transactionComposer.getMinerFee()) {
-                withContext(Dispatchers.Main) {
-                    // #643: the fee follows the wallet's display selection
-                    // through the one formatter door - street mode masks it
-                    // with the rest of the screen.
-                    _minerFee.postValue(
-                        BalanceDisplayFormatter.formatForDisplay(
-                            value, prefsUtil.balanceDisplayMode, prefsUtil.streetMode == true
-                        )
-                    )
-                }
-            }
+            for (ignored in transactionComposer.getMinerFee()) Unit
         }
         // #679: hold-and-re-render rides the bus, not the dao - a failed
         // round rewrites nothing, so this is the only end-of-round notice.
         SyncStateBus.syncState.observeForever(syncStateObserver)
     }
+
+    /**
+     * #702: whether a Dojo is paired. A seam so the compose tests, which
+     * serve prev-txs from a fake Dojo with no pairing payload, can say so.
+     */
+    internal var dojoPaired: () -> Boolean = { SentinelState.isDojoEnabled() }
+
+    // #643: the fee follows the wallet's display selection through the one
+    // formatter door - street mode masks it with the rest of the screen.
+    private fun formatFee(sats: Long): String =
+        BalanceDisplayFormatter.formatForDisplay(
+            sats, prefsUtil.balanceDisplayMode, prefsUtil.streetMode == true
+        )
 
     fun setPublicKey(
         pubKeyModel: PubKeyModel,
@@ -384,7 +452,14 @@ class SendViewModel : ViewModel() {
         destination = Destination.External("")
         // #190: a pin belongs to the account it was made against.
         _pinnedOutpoints.value = emptySet()
+        // #612: "spend all" was a tap on the other account's total. The
+        // figure in the field stays as a typed amount.
+        dropSpendAll()
         _pinnedTotal.value = null
+        // #612: the figure belongs to the account whose coins it sums.
+        _selectableSpendable.value = null
+        lastRawUtxos = emptyList()
+        lastHiddenPubs = emptySet()
         // #190: each account switch used to add another observer and leave
         // the previous account's attached, so its next emission replaced the
         // pool with the wrong account's coins - which the picker now lists.
@@ -455,10 +530,10 @@ class SendViewModel : ViewModel() {
             return block(SpendBlocker.WRONG_NETWORK)
         }
 
-        val dAmount: Double = enteredAmount
-        amount = (dAmount * 1e8)
+        amountSats = enteredAmountSats
+        val spendAll = this.spendAll
 
-        if (dAmount == 0.0) {
+        if (!spendAll && amountSats <= 0L) {
             return block(SpendBlocker.NO_AMOUNT)
         }
 
@@ -467,21 +542,21 @@ class SendViewModel : ViewModel() {
         // would throw ApiNotConfigured out of getAPIUrl anyway. Before
         // NO_FUNDS: an unpaired wallet's empty-looking pool is stale by
         // definition, so "no spendable coins" would be a guess.
-        if (!SentinelState.isDojoEnabled()) {
+        if (!dojoPaired()) {
             return block(SpendBlocker.NO_DOJO)
         }
 
         if (utxos.isEmpty()) {
             return block(SpendBlocker.NO_FUNDS)
         }
-        if (amount <= 0.0) {
-            return block(SpendBlocker.NO_AMOUNT)
+        if (spendAll && spendableSats() <= 0L) {
+            return block(SpendBlocker.NO_FUNDS)
         }
         // Checked before composing so "more than you hold" is distinguishable
         // from a compose that failed for any other reason. The fee is not
         // known yet, so this does not catch an amount that only fails once the
         // fee is added; compose() still reports that as CANNOT_COMPOSE.
-        if (amount.toLong() > spendableSats()) {
+        if (!spendAll && amountSats > spendableSats()) {
             return block(SpendBlocker.INSUFFICIENT_FUNDS)
         }
         if (feeInvalid) {
@@ -517,7 +592,7 @@ class SendViewModel : ViewModel() {
                 return block(SpendBlocker.SELECTION_MISSING)
             }
             is CoinSelection.Resolution.Pinned -> {
-                if (amount.toLong() > selection.totalSats) {
+                if (!spendAll && amountSats > selection.totalSats) {
                     return block(SpendBlocker.SELECTION_INSUFFICIENT)
                 }
                 selection.utxos
@@ -531,23 +606,29 @@ class SendViewModel : ViewModel() {
         // #190: the PSBT held by the composer belongs to the previous input
         // set until this compose finishes; makeTx must not hand it out.
         _validSpend.value = false
-        // #669: the compose window is open - let the screen say so.
+        // #612: say it is working, clear the last reason, and hide the fee
+        // until this compose has one. #669: the compose window is open - the
+        // bar above the button says so (block leaves it up for COMPOSING).
         _composing.value = true
+        block(SpendBlocker.COMPOSING)
         job = viewModelScope.launch(Dispatchers.Default) {
             try {
                 receivers = HashMap()
-                receivers[address] = BigInteger.valueOf(amount.toLong())
+                receivers[address] = BigInteger.valueOf(amountSats)
                 try {
                     val isValid = transactionComposer.compose(
                         inputAddress = address,
-                        inputAmount = amount,
+                        inputAmountSats = amountSats,
                         inputFee = selectedFee,
                         inputUtxos = ArrayList<Utxo>(
                             utxosSelectableForSend(explicitInputs ?: utxos)
                                 .filter { utxo -> !UtxoMetaUtil.has(utxo) }
                         ),
-                        explicitSelection = explicitInputs != null
+                        explicitSelection = explicitInputs != null,
+                        spendAll = spendAll
                     )
+                    val sent = transactionComposer.getComposedAmountSats()
+                    val fee = transactionComposer.getComposedFeeSats()
                     withContext(Dispatchers.Main) {
                         if (generation != spendGeneration) return@withContext
                         // #669: the verdict landed - close the window.
@@ -566,6 +647,11 @@ class SendViewModel : ViewModel() {
                             return@withContext
                         }
                         _roundNotice.postValue(null)
+                        _spendAllSentSats.value = if (isValid && spendAll) sent else null
+                        // #612: the field now shows what the spend-all sends,
+                        // so that is the amount if spend-all is dropped.
+                        if (isValid && spendAll && sent != null) enteredAmountSats = sent
+                        _minerFee.postValue(if (isValid && fee != null) formatFee(fee) else "")
                         _validSpend.postValue(isValid)
                         if (isValid) {
                             _spendBlocker.postValue(SpendBlocker.NONE)
@@ -579,6 +665,19 @@ class SendViewModel : ViewModel() {
                     viewModelScope.launch(Dispatchers.Main) {
                         if (generation == spendGeneration) block(SpendBlocker.SELECTION_INSUFFICIENT)
                     }
+                } catch (e: TransactionComposer.PrevTxException) {
+                    // #612: was the generic CANNOT_COMPOSE. Say which, and
+                    // let the user retry instead of waiting for a sync to
+                    // happen to recompose.
+                    Timber.i("Compose stopped: previous transaction not verified")
+                    val reason = if (e.dojoUnreachable) {
+                        SpendBlocker.DOJO_UNREACHABLE
+                    } else {
+                        SpendBlocker.PREV_TX_UNVERIFIED
+                    }
+                    viewModelScope.launch(Dispatchers.Main) {
+                        if (generation == spendGeneration) block(reason)
+                    }
                 } catch (e: com.samourai.sentinel.api.ApiService.ApiNotConfigured) {
                     // #125: compose() reaches getTxHex (:351/:375) -> buildClient ->
                     // getAPIUrl, throwing this on an unpaired install. Throwable, so the
@@ -586,9 +685,10 @@ class SendViewModel : ViewModel() {
                     // throw would have escaped the compose job from the send screen. Same
                     // degrade as :132-136. FQN deliberate: this file has no ApiService
                     // import; simple-name cleanup may follow.
+                    // #612: no Dojo is paired, so Retry cannot succeed.
                     Timber.e(e, "Compose aborted: no API endpoint configured")
                     viewModelScope.launch(Dispatchers.Main) {
-                        if (generation == spendGeneration) block(SpendBlocker.CANNOT_COMPOSE)
+                        if (generation == spendGeneration) block(SpendBlocker.NO_DOJO)
                     }
                 } catch (e: Exception) {
                     viewModelScope.launch(Dispatchers.Main) {
@@ -632,9 +732,50 @@ class SendViewModel : ViewModel() {
         return if (SentinelState.isTestNet()) hrp == "bc" else hrp == "tb"
     }
 
-    fun setAmount(amount: Double) {
-        enteredAmount = amount
+    /**
+     * #612: the amount in whole sats. The screen parses the BTC text
+     * with [SatsAmount.parseBtc]; nothing here goes through a Double.
+     */
+    fun setAmountSats(sats: Long) {
+        enteredAmountSats = sats
+        spendAll = false
+        _spendAllSentSats.value = null
         prepareSpend()
+    }
+
+    /**
+     * #612: Retry on a Dojo or prev-tx failure. Composes the same inputs
+     * again; prev txs that already verified are not fetched again.
+     */
+    fun retryCompose() {
+        prepareSpend()
+    }
+
+    /**
+     * #612: the available total was tapped. Compose spends every spendable
+     * coin (do-not-spend excluded, the pinned set while coins are pinned)
+     * to one output, whatever [displayedSats] says. [displayedSats], then
+     * the net amount once a compose succeeds, is the typed amount if
+     * spend-all is later dropped by an account change.
+     */
+    fun setSpendAll(displayedSats: Long) {
+        enteredAmountSats = displayedSats
+        spendAll = true
+        _spendAllSentSats.value = null
+        prepareSpend()
+    }
+
+    internal fun isSpendAll(): Boolean = spendAll
+
+    /**
+     * #612: the account changed under a spend-all. What the field shows
+     * (the last spend-all's net amount, or the tapped figure if none
+     * composed) becomes a typed amount.
+     */
+    @VisibleForTesting
+    internal fun dropSpendAll() {
+        spendAll = false
+        _spendAllSentSats.value = null
     }
 
     private val utxoObserver: Observer<List<Utxo>> = Observer { raw ->
@@ -647,16 +788,44 @@ class SendViewModel : ViewModel() {
         applySelectableUtxos(lastRawUtxos)
     }
 
-    private fun applySelectableUtxos(raw: List<Utxo>) {
+    /**
+     * #612: the collection was updated (a sync pushes it once per key).
+     * The coins themselves arrive through the UTXO table observer; what
+     * can change here without a row write is which XPUBs are hidden for a
+     * failed sync. Re-apply only then, so a sync does not recompose once
+     * per key for nothing.
+     */
+    fun onCollectionUpdated() {
+        if (lastRawUtxos.isEmpty()) return
+        if (hiddenPubs(lastRawUtxos) != lastHiddenPubs) {
+            applySelectableUtxos(lastRawUtxos)
+        }
+    }
+
+    /**
+     * #612: a do-not-spend mark changed. Marks do not rewrite the UTXO
+     * rows, so the figure and the pool are re-derived from the last rows,
+     * and a reviewed input that is now frozen still closes the review.
+     */
+    fun onDoNotSpendChanged() {
+        if (lastRawUtxos.isEmpty()) {
+            recheckReviewedInputs()
+            return
+        }
+        applySelectableUtxos(lastRawUtxos)
+    }
+
+    private fun hiddenPubs(raw: List<Utxo>): Set<String> =
+        raw.map { it.pubKey }.filter { PubSyncHealth.isHidden(it) }.toSet()
+
+    @VisibleForTesting
+    internal fun applySelectableUtxos(raw: List<Utxo>) {
         lastRawUtxos = raw
+        lastHiddenPubs = hiddenPubs(raw)
         val hidden = hiddenXpubCount(raw)
         _unsyncedXpubNote.value = unsyncedXpubNote(hidden)
         val visible = utxosSelectableForSend(raw)
-        _selectableSpendable.value = if (hidden == 0) {
-            null
-        } else {
-            visible.filter { !UtxoMetaUtil.has(it) }.sumOf { it.value ?: 0L }
-        }
+        _selectableSpendable.value = spendableTotal(visible) { UtxoMetaUtil.has(it) }
         utxos.clear()
         utxos.addAll(visible)
         _utxoPool.value = visible
@@ -1094,3 +1263,11 @@ internal fun shouldBeQuiet(reason: SendViewModel.SpendBlocker, roundInFlight: Bo
         reason == SendViewModel.SpendBlocker.NO_FUNDS ||
         reason == SendViewModel.SpendBlocker.INSUFFICIENT_FUNDS
 }
+
+/**
+ * #612: the spendable total of [pool], the coins compose would be given.
+ * A do-not-spend mark only removes a coin that is in [pool], so a mark on
+ * a coin that has since been spent no longer lowers the figure.
+ */
+internal fun spendableTotal(pool: List<Utxo>, isBlocked: (Utxo) -> Boolean): Long =
+    pool.filter { !isBlocked(it) }.sumOf { it.value ?: 0L }
