@@ -134,20 +134,66 @@ class URQRView : View {
     }
 
 
-    // #706: bumped on every makeUR, so a build for a superseded content
-    // never lands over a newer one - and stops encoding frames nobody
-    // will see (the setters below each call makeUR, so one compose
-    // used to encode the previous PSBT's frames first).
+    // #706: bumped on every makeUR and on clear(), so a build for a
+    // superseded content never lands over a newer one - and stops
+    // encoding frames nobody will see (the setters below each call
+    // makeUR, so one compose used to encode the previous PSBT's frames
+    // first).
     @Volatile
     private var generation = 0
+
+    // The encode in flight, so a newer build, clear() or detach cancels it.
+    private var encodeJob: Job? = null
+
+    // The width the frames on screen were encoded at; 0 when the view had
+    // no width yet (still GONE) - the frames are then rebuilt on size.
+    private var encodedSize = -1
+
+    private var onFramesFailed: (() -> Unit)? = null
 
     /**
      * #706: called on the main thread once the frames of the latest
      * content are built and the loop is running. Not called for a
-     * build that was superseded before it landed.
+     * build that was superseded, cancelled or failed.
      */
     fun setOnFramesReadyListener(callback: (() -> Unit)?) {
         onFramesReady = callback
+    }
+
+    /**
+     * #706: called on the main thread when the latest content cannot be
+     * drawn as an animated QR - more frames than [MAX_FRAMES], or an
+     * encode that threw. The view is left empty. Never called for a
+     * superseded or cancelled build.
+     */
+    fun setOnFramesFailedListener(callback: (() -> Unit)?) {
+        onFramesFailed = callback
+    }
+
+    /**
+     * #706: drop everything - cancel the encode, stop the loop, recycle
+     * the frames, forget the content and the listeners. The Send screen
+     * calls this when a review closes or is cancelled, so a late encode
+     * can never paint frames of a PSBT that is no longer reviewed.
+     */
+    fun clear() {
+        generation++
+        encodeJob?.cancel()
+        encodeJob = null
+        stopLoop()
+        recycleFrames()
+        _ur = null
+        _content = ""
+        encodedSize = -1
+        onFramesReady = null
+        onFramesFailed = null
+        invalidate()
+    }
+
+    private fun recycleFrames() {
+        val old = ArrayList(bitmapList)
+        bitmapList.clear()
+        old.forEach { if (it != null && !it.isRecycled) it.recycle() }
     }
 
     //calculates the QR frames and create QR bitmaps
@@ -156,17 +202,24 @@ class URQRView : View {
     //Send review, seconds for a many-input PSBT. Frames are now built on
     //Dispatchers.Default and swapped in on the main thread. Setters are
     //main-thread doors, as before.
-    private fun makeUR() {
+    //[keepFrames]: a rebuild at a new width keeps the frames on screen
+    //until the new ones land, so the card does not blink.
+    private fun makeUR(keepFrames: Boolean = false) {
         val gen = ++generation
-        stopLoop()
-        bitmapList.clear()
+        encodeJob?.cancel()
+        encodeJob = null
+        if (!keepFrames) {
+            stopLoop()
+            recycleFrames()
+        }
         val ur = _ur ?: return
         val maxLength = _maxFragmentLength
         val minLength = _minFragmentLength
         val margin = _qrMargin
-        val size = width
-        CoroutineScope(Dispatchers.Default).launch {
+        val size = width.coerceAtMost(MAX_BITMAP_PX)
+        encodeJob = CoroutineScope(Dispatchers.Default).launch {
             val frames = arrayListOf<Bitmap?>()
+            var failed = false
             try {
                 val encoder = UREncoder(ur, maxLength, minLength, 0)
                 if (encoder.isSinglePart) {
@@ -179,8 +232,12 @@ class URQRView : View {
                         1
                     )
                     frames.add(qrCodeEncoder.encodeAsBitmap())
+                } else if (encoder.seqLen > MAX_FRAMES) {
+                    // A payload this large would hold hundreds of bitmaps.
+                    failed = true
                 } else {
                     while (!encoder.isComplete) {
+                        ensureActive()
                         if (gen != generation) return@launch
                         val qrCodeEncoder = QRCodeEncoder(
                             encoder.nextPart(),
@@ -193,24 +250,52 @@ class URQRView : View {
                         frames.add(qrCodeEncoder.encodeAsBitmap())
                     }
                 }
-            } catch (t: Throwable) {
-                // A dead build must still release a screen waiting on it.
+            } catch (e: CancellationException) {
+                frames.recycleAll()
+                throw e
+            } catch (e: Exception) {
+                // An encode that threw is a failure to report, not frames
+                // to show. Errors (OOM, stack overflow) are not caught.
                 // Nothing is logged: the release logcat gate allows no
                 // new log site here, and the PSBT must not reach one.
-                frames.clear()
+                failed = true
             }
+            if (failed) frames.recycleAll()
             withContext(Dispatchers.Main) {
-                if (gen != generation) return@withContext
+                if (gen != generation) {
+                    frames.recycleAll()
+                    return@withContext
+                }
+                if (failed) {
+                    if (!keepFrames) encodedSize = -1
+                    onFramesFailed?.invoke()
+                    return@withContext
+                }
+                stopLoop()
+                recycleFrames()
                 bitmapList.addAll(frames)
+                encodedSize = size
                 startLoop()
+                invalidate()
                 onFramesReady?.invoke()
             }
         }
     }
 
+    private fun MutableList<Bitmap?>.recycleAll() {
+        forEach { if (it != null && !it.isRecycled) it.recycle() }
+        clear()
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         qrRect = Rect(0, 0, width, height)
+        // #706: frames encoded while the view had no width (it starts GONE
+        // inside the review sheet) are the minimum size - rebuild them at
+        // the real width once it is known.
+        if (_ur != null && w > 0 && encodedSize != w.coerceAtMost(MAX_BITMAP_PX)) {
+            makeUR(keepFrames = true)
+        }
     }
 
     private fun startLoop() {
@@ -249,17 +334,35 @@ class URQRView : View {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (bitmapList.isNotEmpty()) {
-            bitmapList[_currentFrame]?.let { canvas.drawBitmap(it, null, qrRect, null) }
+        if (_currentFrame < bitmapList.size) {
+            bitmapList[_currentFrame]?.let {
+                if (!it.isRecycled) canvas.drawBitmap(it, null, qrRect, null)
+            }
         }
     }
 
     override fun onDetachedFromWindow() {
+        // #706: a detached view neither keeps encoding nor holds frames.
+        generation++
+        encodeJob?.cancel()
+        encodeJob = null
         _job?.cancel()
+        recycleFrames()
+        encodedSize = -1
         super.onDetachedFromWindow()
     }
 
     companion object {
         private const val TAG = "URQRView"
+
+        /**
+         * #706: most animated frames the view will build. 40-byte
+         * fragments put this near 8 KB of PSBT; larger goes to the
+         * file/share doors.
+         */
+        const val MAX_FRAMES = 200
+
+        /** #706: widest bitmap a frame is encoded at, in pixels. */
+        private const val MAX_BITMAP_PX = 720
     }
 }

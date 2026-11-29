@@ -67,7 +67,9 @@ import com.samourai.wallet.util.FormatsUtilGeneric
 import com.samourai.wallet.util.XPUB
 import com.sparrowwallet.hummingbird.UR
 import com.sparrowwallet.hummingbird.registry.RegistryType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.bouncycastle.util.encoders.Hex
@@ -917,6 +919,7 @@ class SendFragment : Fragment() {
         // compose - nothing is on screen to transform away from.
         if (reviewPending) {
             reviewPending = false
+            cancelQr()
             viewModel.endComposeTap()
             viewModel.clearReviewedPsbt()
             unsignedScreen.tryClose()
@@ -924,6 +927,7 @@ class SendFragment : Fragment() {
         }
         // #566: the reviewed PSBT does not outlive the screen. The
         // cache file is a separate follow-up and is not deleted here.
+        cancelQr()
         viewModel.clearReviewedPsbt()
         val unsigned = fragmentSpendBinding.fragmentBroadcastTx.unsignedTxView
         val wasOpen = unsignedScreen.tryClose()
@@ -1064,6 +1068,10 @@ class SendFragment : Fragment() {
      * figure until compose reports what is actually sent.
      */
     private fun spendAvailable() {
+        // #643: use-max reads the figure out loud and fills the amount
+        // field - both leak under street mode, so the tap is a silent
+        // no-op; the masked row self-explains.
+        if (prefsUtil.streetMode == true) return
         amountSats = availableBalance
         viewModel.setSpendAll(availableBalance)
         setBtcEdit(SatsAmount.formatBtc(availableBalance))
@@ -1687,35 +1695,89 @@ class SendFragment : Fragment() {
             diagramStyle = true,
         )
 
+    /**
+     * #706: the one QR build in flight, so a newer review, Back, a cleared
+     * review or the view going away cancels it. A stale build must never
+     * paint a PSBT other than the one the review holds.
+     */
+    private var qrJob: Job? = null
+
+    /** #706: cancel the QR build and empty the card. */
+    private fun cancelQr() {
+        qrJob?.cancel()
+        qrJob = null
+        _fragmentSpendBinding?.fragmentBroadcastTx?.psbtQRCode?.clear()
+    }
+
+    /** #706: the bytes the QR encodes are the bytes the review exports. */
+    private fun isReviewedPsbt(bytes: ByteArray?): Boolean =
+        bytes != null && viewModel.getPsbtBytes()?.contentEquals(bytes) == true
+
+    /**
+     * #706: the QR could not be built - too large to animate, or the
+     * encode failed. The review does not open without its QR: the bar
+     * comes down, the snapshot is dropped and the form says so.
+     */
+    private fun failReview() {
+        if (!reviewPending) return
+        reviewPending = false
+        cancelQr()
+        viewModel.endComposeTap()
+        viewModel.clearReviewedPsbt()
+        unsignedScreen.tryClose()
+        toast(R.string.send_qr_failed)
+    }
+
+    override fun onDestroyView() {
+        cancelQr()
+        reviewPending = false
+        super.onDestroyView()
+    }
+
     private fun generateQRCode(uri: String) {
-        // Clearing the review publishes an empty string. There is no QR
-        // to draw for that, and decoding it is not a PSBT.
+        // Every emission supersedes the last build. Clearing the review
+        // publishes an empty string: nothing to draw, and decoding it is
+        // not a PSBT.
+        cancelQr()
         if (uri.isEmpty()) return
-        viewModel.viewModelScope.launch(Dispatchers.Default) {
+        qrJob = viewModel.viewModelScope.launch(Dispatchers.Default) {
             // #706: the decode runs here; the frame encode is off the
             // main thread inside URQRView.
-            val ur = try {
-                UR.fromBytes(RegistryType.CRYPTO_PSBT.type, Hex.decode(uri))
-            } catch (t: Throwable) {
-                Timber.e(t, "QR: the reviewed PSBT did not decode")
+            val bytes = try {
+                Hex.decode(uri)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 null
+            }
+            val ur = bytes?.let {
+                try {
+                    UR.fromBytes(RegistryType.CRYPTO_PSBT.type, it)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
             }
             withContext(Dispatchers.Main) {
                 val binding = _fragmentSpendBinding ?: return@withContext
+                // A review that moved on while this build ran is not ours
+                // to draw.
+                if (!isReviewedPsbt(bytes)) return@withContext
+                if (ur == null) {
+                    Timber.e("QR: the reviewed PSBT did not decode")
+                    failReview()
+                    return@withContext
+                }
                 val qr = binding.fragmentBroadcastTx.psbtQRCode
-                // The review opens once the frames land - a dead build
-                // still releases it, with an empty card.
-                val landed = {
-                    if (reviewPending) {
+                // The review opens once the frames of THIS snapshot land.
+                qr.setOnFramesReadyListener {
+                    if (reviewPending && isReviewedPsbt(bytes)) {
                         qrLanded = true
                         openReviewWhenReady()
                     }
                 }
-                if (ur == null) {
-                    landed()
-                    return@withContext
-                }
-                qr.setOnFramesReadyListener(landed)
+                qr.setOnFramesFailedListener { failReview() }
                 qr.maxFragmentLength = 40
                 qr.fps = 5
                 qr.setContent(ur)
@@ -1731,6 +1793,5 @@ class SendFragment : Fragment() {
         private const val REQ_CODE_SAVE_TXT = 2
         // The fee slider's scale: slider value = (sat/vB - 1) * this.
         private const val FEE_SLIDER_MULTIPLIER = 10000
-        // #612: a compose shorter than this does not show the progress row.
     }
 }
