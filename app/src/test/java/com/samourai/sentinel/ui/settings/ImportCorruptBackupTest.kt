@@ -12,10 +12,16 @@ import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.samourai.sentinel.R
 import com.samourai.sentinel.core.access.AccessFactory
+import com.samourai.sentinel.data.db.SentinelCollectionStore
+import com.samourai.sentinel.data.repository.CollectionRepository
 import com.samourai.sentinel.ui.utils.PrefsUtil
 import com.samourai.wallet.crypto.AESUtil
+import com.samourai.wallet.crypto.Argon2Kdf
 import com.samourai.wallet.crypto.BackupCodec
 import com.samourai.wallet.util.CharSequenceX
+import org.robolectric.shadows.ShadowDialog
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.bouncycastle.util.encoders.Base64
 import org.json.JSONObject
 import org.junit.After
@@ -77,6 +83,8 @@ class ImportCorruptBackupTest {
             modules(module {
                 single { prefs }
                 single { access }
+                single { SentinelCollectionStore() }
+                single { CollectionRepository() }
             })
         }
     }
@@ -228,6 +236,114 @@ class ImportCorruptBackupTest {
         // cryptographically indistinguishable from a wrong password at tag/padding check.
         assertEquals(activity.getString(R.string.backup_password_wrong), pwLayout.error.toString())
         assertNotEquals("Imported \u2713", startBtn.text.toString())
+    }
+
+    @Test
+    fun `decrypted legacy v2 backup with invalid inner json reports incorrect password`() {
+        val activity = launch()
+        val damagedInner = legacyV2Envelope("""{"collections":[""")
+        pasteAndAwait(activity, damagedInner) {
+            activity.findViewById<View>(R.id.importSentinelBackUpLayout).visibility == View.VISIBLE
+        }
+
+        val startBtn = activity.findViewById<Button>(R.id.importStartBtn)
+        val pwLayout = activity.findViewById<TextInputLayout>(R.id.importPasswordInputLayout)
+        activity.findViewById<TextInputEditText>(R.id.importPasswordInput).setText(PASSWORD)
+        startBtn.performClick()
+        awaitCondition { pwLayout.error != null }
+
+        assertEquals(activity.getString(R.string.backup_password_wrong), pwLayout.error.toString())
+        assertNotEquals("Imported \u2713", startBtn.text.toString())
+    }
+
+    @Test
+    fun `pasting backup wrapped with spaces tabs cr and lf shows checkboxes instead of damaged`() {
+        val activity = launch()
+        val env = JSONObject(BackupCodec.encrypt(VALID_INNER, PASSWORD, 55, 1_700_000_000_000L)).apply {
+            val rawSalt = getString("salt")
+            val rawPayload = getString("payload")
+            put("salt", " \t" + rawSalt.substring(0, 6) + " \t\r\n" + rawSalt.substring(6) + " ")
+            put("payload", " \t" + rawPayload.substring(0, 12) + " \t\r\n" + rawPayload.substring(12) + "\t")
+        }.toString()
+
+        pasteAndAwait(activity, env) {
+            activity.findViewById<View>(R.id.importSentinelBackUpLayout).visibility == View.VISIBLE
+        }
+
+        val startBtn = activity.findViewById<Button>(R.id.importStartBtn)
+        assertEquals(View.VISIBLE, startBtn.visibility)
+        assertTrue(startBtn.isEnabled)
+        assertTrue(snackbarTexts(activity).isEmpty())
+    }
+
+    @Test
+    fun `pasting format 3 backup above export argon2 profile hides checkboxes and reports damaged`() {
+        val activity = launch()
+        val tooCostly = JSONObject(BackupCodec.encrypt(VALID_INNER, PASSWORD, 55, 1_700_000_000_000L))
+            .put("memoryKiB", Argon2Kdf.BACKUP_MEMORY_KIB + 1)
+            .toString()
+
+        pasteAndAwait(activity, tooCostly) { snackbarTexts(activity).isNotEmpty() }
+
+        assertEquals(View.GONE, activity.findViewById<View>(R.id.importSentinelBackUpLayout).visibility)
+        assertEquals(View.GONE, activity.findViewById<View>(R.id.importStartBtn).visibility)
+        assertEquals(
+            listOf(activity.getString(R.string.backup_damaged_or_incomplete)),
+            snackbarTexts(activity),
+        )
+    }
+
+    @Test
+    fun `decrypt overlay is dismissed in finally when decrypt throws an Error`() {
+        val activity = launch()
+        val valid = BackupCodec.encrypt(VALID_INNER, PASSWORD, 55, 1_700_000_000_000L)
+        pasteAndAwait(activity, valid) {
+            activity.findViewById<View>(R.id.importSentinelBackUpLayout).visibility == View.VISIBLE
+        }
+
+        val startBtn = activity.findViewById<Button>(R.id.importStartBtn)
+        activity.sentinelDecryptor = { _, _ -> throw OutOfMemoryError("simulated kdf oom") }
+        activity.findViewById<TextInputEditText>(R.id.importPasswordInput).setText(PASSWORD)
+        startBtn.performClick()
+
+        awaitCondition {
+            val dialog = ShadowDialog.getLatestDialog()
+            startBtn.isEnabled && (dialog == null || !dialog.isShowing)
+        }
+
+        assertFalse(ShadowDialog.getLatestDialog().isShowing)
+        assertTrue(startBtn.isEnabled)
+    }
+
+    @Test
+    fun `decrypt overlay is dismissed without password error when scope is cancelled`() {
+        val activity = launch()
+        val valid = BackupCodec.encrypt(VALID_INNER, PASSWORD, 55, 1_700_000_000_000L)
+        pasteAndAwait(activity, valid) {
+            activity.findViewById<View>(R.id.importSentinelBackUpLayout).visibility == View.VISIBLE
+        }
+
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        activity.sentinelDecryptor = { _, _ ->
+            started.countDown()
+            release.await(5, TimeUnit.SECONDS)
+            Triple(arrayListOf(), JSONObject("""{"selectedCurrency":"USD"}"""), null)
+        }
+
+        val startBtn = activity.findViewById<Button>(R.id.importStartBtn)
+        val pwLayout = activity.findViewById<TextInputLayout>(R.id.importPasswordInputLayout)
+        activity.findViewById<TextInputEditText>(R.id.importPasswordInput).setText(PASSWORD)
+        startBtn.performClick()
+
+        awaitCondition { started.count == 0L }
+        assertTrue(ShadowDialog.getLatestDialog().isShowing)
+
+        activity.viewModelStore.clear()
+        release.countDown()
+
+        awaitCondition { !ShadowDialog.getLatestDialog().isShowing && startBtn.isEnabled }
+        assertEquals(null, pwLayout.error)
     }
 
     private fun pasteAndAwait(
