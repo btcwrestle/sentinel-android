@@ -51,6 +51,14 @@ class TransactionComposer {
     open class ComposeException(displayMessage: String) : Exception(displayMessage)
 
     /**
+     * The destination pays this wallet's next change script, so the
+     * payment amount would be overwritten in the receivers map. The
+     * send screen names this instead of the generic compose refusal.
+     */
+    class ChangeIsDestinationException :
+        ComposeException("Change address is the destination")
+
+    /**
      * #612: the previous transaction of an input could not be checked.
      * [dojoUnreachable] is true when the Dojo did not answer usefully (a
      * transport failure, an expired login the refresh could not renew, or
@@ -371,7 +379,7 @@ class TransactionComposer {
             // stripped a few lines down - so the rule never depends on
             // downstream cleanup staying correct.
             if (sameOutputScript(changeAddress, address)) {
-                throw ComposeException("Change address is the destination")
+                throw ChangeIsDestinationException()
             }
             receivers[changeAddress] = BigInteger.valueOf(change)
 

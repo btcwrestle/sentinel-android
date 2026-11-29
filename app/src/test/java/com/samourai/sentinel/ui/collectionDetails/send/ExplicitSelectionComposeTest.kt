@@ -194,7 +194,8 @@ class ExplicitSelectionComposeTest {
                         inputAmountSats = 50_000L
                     )
                     fail("a destination equal to the change address must be refused")
-                } catch (expected: TransactionComposer.ComposeException) {
+                } catch (expected: TransactionComposer.ChangeIsDestinationException) {
+                    assertEquals("Change address is the destination", expected.message)
                 } finally {
                     fee.cancel()
                 }
@@ -219,7 +220,7 @@ class ExplicitSelectionComposeTest {
                             inputAmountSats = inputAmount
                         )
                         fail("a destination with the change script must be refused")
-                    } catch (expected: TransactionComposer.ComposeException) {
+                    } catch (expected: TransactionComposer.ChangeIsDestinationException) {
                         assertEquals("Change address is the destination", expected.message)
                     } finally {
                         fee.cancel()
@@ -261,7 +262,8 @@ class ExplicitSelectionComposeTest {
                         inputAmountSats = 1_000_000L
                     )
                     fail("a spend-all to the wallet's own change address must be refused")
-                } catch (expected: TransactionComposer.ComposeException) {
+                } catch (expected: TransactionComposer.ChangeIsDestinationException) {
+                    assertEquals("Change address is the destination", expected.message)
                 } finally {
                     fee.cancel()
                 }

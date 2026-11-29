@@ -196,6 +196,12 @@ class SendViewModel : ViewModel() {
         INSUFFICIENT_FUNDS,
         CANNOT_COMPOSE,
         /**
+         * The destination is this wallet's change address. The composer
+         * refused the spend so the payment would not be overwritten;
+         * the screen names that instead of the generic compose error.
+         */
+        CHANGE_IS_DESTINATION,
+        /**
          * #702: no Dojo is paired, so there is no honest input set to
          * compose from - the table only mirrors the last sync against
          * the previous pairing. Composing would throw ApiNotConfigured
@@ -659,6 +665,11 @@ class SendViewModel : ViewModel() {
                         } else {
                             _spendBlocker.postValue(SpendBlocker.CANNOT_COMPOSE)
                         }
+                    }
+                } catch (e: TransactionComposer.ChangeIsDestinationException) {
+                    Timber.i(e.message)
+                    viewModelScope.launch(Dispatchers.Main) {
+                        if (generation == spendGeneration) block(SpendBlocker.CHANGE_IS_DESTINATION)
                     }
                 } catch (e: TransactionComposer.InsufficientSelectionException) {
                     // #190: the pinned coins cover the amount but not the fee.

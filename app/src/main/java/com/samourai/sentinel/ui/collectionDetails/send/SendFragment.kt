@@ -761,6 +761,8 @@ class SendFragment : Fragment() {
                 getString(R.string.send_error_wrong_network)
             SendViewModel.SpendBlocker.DESTINATION_UNVERIFIED ->
                 getString(R.string.send_destination_unverified)
+            SendViewModel.SpendBlocker.CHANGE_IS_DESTINATION ->
+                getString(R.string.send_error_change_is_destination)
             else -> null
         }
         val amountError = when (blocker) {

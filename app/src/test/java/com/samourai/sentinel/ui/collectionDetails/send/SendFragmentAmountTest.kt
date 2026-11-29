@@ -265,13 +265,37 @@ class SendFragmentAmountTest {
 
         showComposeStatus.invoke(fragment, SendViewModel.SpendBlocker.NO_DOJO)
         assertEquals(View.VISIBLE, statusRow.visibility)
-        assertEquals("No Dojo paired. Pair a Dojo in Settings", statusText.text.toString())
+        assertEquals("No Dojo paired. Pair a Dojo on the Network page", statusText.text.toString())
         assertEquals(View.GONE, retryBtn.visibility)
 
         showComposeStatus.invoke(fragment, SendViewModel.SpendBlocker.DOJO_UNREACHABLE)
         assertEquals(View.VISIBLE, statusRow.visibility)
         assertEquals("Could not reach Dojo", statusText.text.toString())
         assertEquals(View.VISIBLE, retryBtn.visibility)
+    }
+
+    @Test
+    fun changeAddressDestinationShowsAClearAdvisoryNotTheGenericComposeError() {
+        val fragment = launchFragment()
+        val root = fragment.requireView()
+        val addressAdvisory = root.findViewById<TextView>(R.id.addressAdvisory)
+        val amountAdvisory = root.findViewById<TextView>(R.id.amountAdvisory)
+
+        val showSpendBlocker = SendFragment::class.java
+            .getDeclaredMethod("showSpendBlocker", SendViewModel.SpendBlocker::class.java)
+            .apply { isAccessible = true }
+
+        showSpendBlocker.invoke(fragment, SendViewModel.SpendBlocker.CHANGE_IS_DESTINATION)
+        assertEquals(View.VISIBLE, addressAdvisory.visibility)
+        assertEquals("This is the change address of this wallet", addressAdvisory.text.toString())
+        assertEquals(View.GONE, amountAdvisory.visibility)
+        assertEquals("", amountAdvisory.text.toString())
+        assertEquals(false, SendViewModel.SpendBlocker.CHANGE_IS_DESTINATION.canRetry)
+
+        showSpendBlocker.invoke(fragment, SendViewModel.SpendBlocker.CANNOT_COMPOSE)
+        assertEquals(View.GONE, addressAdvisory.visibility)
+        assertEquals(View.VISIBLE, amountAdvisory.visibility)
+        assertEquals("Cannot build a transaction from these inputs", amountAdvisory.text.toString())
     }
 
     // --- reviewed-QR integrity and Back-cancel (#706 / #635) -------------

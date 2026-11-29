@@ -503,7 +503,7 @@ class SpendAllComposeTest {
             assertEquals(false, vm.spendBlocker.value!!.canRetry)
             assertEquals(false, vm.validSpend.value)
             assertEquals(
-                "No Dojo paired. Pair a Dojo in Settings",
+                "No Dojo paired. Pair a Dojo on the Network page",
                 ApplicationProvider.getApplicationContext<Application>()
                     .getString(R.string.send_error_no_dojo),
             )
