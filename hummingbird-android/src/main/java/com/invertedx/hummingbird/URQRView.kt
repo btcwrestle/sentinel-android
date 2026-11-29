@@ -31,6 +31,7 @@ class URQRView : View {
     private var _ur: UR? = null
     private var _content: String = ""
     private var scope = CoroutineScope(Dispatchers.Unconfined) + SupervisorJob()
+    private var onFramesReady: (() -> Unit)? = null
     private var urTransmissionListener: (totalFrames: Int, currentFrame: Int) -> Unit = { _, _ -> }
 
     var fps: Int?
@@ -133,39 +134,77 @@ class URQRView : View {
     }
 
 
+    // #706: bumped on every makeUR, so a build for a superseded content
+    // never lands over a newer one - and stops encoding frames nobody
+    // will see (the setters below each call makeUR, so one compose
+    // used to encode the previous PSBT's frames first).
+    @Volatile
+    private var generation = 0
+
+    /**
+     * #706: called on the main thread once the frames of the latest
+     * content are built and the loop is running. Not called for a
+     * build that was superseded before it landed.
+     */
+    fun setOnFramesReadyListener(callback: (() -> Unit)?) {
+        onFramesReady = callback
+    }
+
     //calculates the QR frames and create QR bitmaps
+    //#706: the zxing encode and the bitmap fill of every frame ran on the
+    //caller's thread (Dispatchers.Unconfined) - the main thread for the
+    //Send review, seconds for a many-input PSBT. Frames are now built on
+    //Dispatchers.Default and swapped in on the main thread. Setters are
+    //main-thread doors, as before.
     private fun makeUR() {
-        CoroutineScope(Dispatchers.Unconfined).launch {
-            stopLoop()
-            bitmapList.clear()
-            if (_ur == null) {
-                return@launch
-            }
-            val encoder = UREncoder(_ur, _maxFragmentLength, _minFragmentLength, 0)
-            if (encoder.isSinglePart) {
-                val qrCodeEncoder = QRCodeEncoder(
-                    _ur?.toBytes()?.toString(Charset.defaultCharset()),
-                    null,
-                    Contents.Type.TEXT,
-                    BarcodeFormat.QR_CODE.toString(),
-                    width,
-                    1
-                )
-                bitmapList.add(qrCodeEncoder.encodeAsBitmap())
-            } else {
-                while (!encoder.isComplete) {
+        val gen = ++generation
+        stopLoop()
+        bitmapList.clear()
+        val ur = _ur ?: return
+        val maxLength = _maxFragmentLength
+        val minLength = _minFragmentLength
+        val margin = _qrMargin
+        val size = width
+        CoroutineScope(Dispatchers.Default).launch {
+            val frames = arrayListOf<Bitmap?>()
+            try {
+                val encoder = UREncoder(ur, maxLength, minLength, 0)
+                if (encoder.isSinglePart) {
                     val qrCodeEncoder = QRCodeEncoder(
-                        encoder.nextPart(),
+                        ur.toBytes().toString(Charset.defaultCharset()),
                         null,
                         Contents.Type.TEXT,
                         BarcodeFormat.QR_CODE.toString(),
-                        width,
-                        _qrMargin
+                        size,
+                        1
                     )
-                    bitmapList.add(qrCodeEncoder.encodeAsBitmap())
+                    frames.add(qrCodeEncoder.encodeAsBitmap())
+                } else {
+                    while (!encoder.isComplete) {
+                        if (gen != generation) return@launch
+                        val qrCodeEncoder = QRCodeEncoder(
+                            encoder.nextPart(),
+                            null,
+                            Contents.Type.TEXT,
+                            BarcodeFormat.QR_CODE.toString(),
+                            size,
+                            margin
+                        )
+                        frames.add(qrCodeEncoder.encodeAsBitmap())
+                    }
                 }
+            } catch (t: Throwable) {
+                // A dead build must still release a screen waiting on it.
+                // Nothing is logged: the release logcat gate allows no
+                // new log site here, and the PSBT must not reach one.
+                frames.clear()
             }
-            startLoop()
+            withContext(Dispatchers.Main) {
+                if (gen != generation) return@withContext
+                bitmapList.addAll(frames)
+                startLoop()
+                onFramesReady?.invoke()
+            }
         }
     }
 
@@ -175,6 +214,9 @@ class URQRView : View {
     }
 
     private fun startLoop() {
+        // #706: frames land asynchronously now - a loop over no frames
+        // would walk past the list's end once they do.
+        if (bitmapList.isEmpty()) return
         if (bitmapList.size == 1) {
             invalidate()
             return

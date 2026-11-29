@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.view.Choreographer
 import android.view.LayoutInflater
 import android.view.View
 import android.view.View.GONE
@@ -112,6 +113,12 @@ class SendFragment : Fragment() {
     // another activity) on top of the first.
     private val unsignedScreen = ScreenLatch()
     private val broadcastScreen = ScreenLatch()
+
+    // #706: the Compose tap has started a review that is not open yet.
+    // It opens when the diagram has painted and the QR frames are built.
+    private var reviewPending = false
+    private var diagramLanded = false
+    private var qrLanded = false
     private val exportMenu = ScreenLatch()
 
     // #350: the shared scan-gate state, the #247/#248 shape - payload and
@@ -284,13 +291,15 @@ class SendFragment : Fragment() {
             qrCodeString = it
         }
 
-        // #635/#685: paint the pre-QR diagram for the snapshot the
-        // screen just opened - and clear the card when the review
-        // closes. The review painting closes the Compose-tap window:
-        // the pair above the button rests from the tap until here.
+        // #635: paint the pre-QR diagram for the snapshot the screen
+        // just opened - and clear the card when the review closes.
+        // #706: its landing is one half of what opens the review.
         viewModel.txDiagram.observe(viewLifecycleOwner) {
-            viewModel.endComposeTap()
             renderTxDiagram(it)
+            if (reviewPending) {
+                diagramLanded = true
+                openReviewWhenReady()
+            }
         }
 
         // #566: a reviewed input was spent or frozen. Close the review
@@ -438,39 +447,17 @@ class SendFragment : Fragment() {
             // then left that second screen up. A compose that produces
             // no PSBT releases the latch so the form can be retried.
             if (!unsignedScreen.tryOpen()) return@setOnClickListener
-            // #685: the tap work joins the window - makeTx, the diagram
-            // build, the transform. One input is instant; twelve read
-            // as work in progress with the pair up, not a hung button.
+            // #685/#706: the bar goes up at the tap and a frame draws
+            // with it BEFORE the compose work starts - the work used to
+            // run inside this handler, so the frame never drew and only
+            // the status bar colour (a window attribute, applied apart
+            // from the view tree) showed. The review opens once the
+            // diagram and the QR frames have both landed.
+            reviewPending = true
+            diagramLanded = false
+            qrLanded = false
             viewModel.beginComposeTap()
-            // #644: the label typed beside To is written at compose.
-            // Only a typed external destination is labelled - a fresh
-            // own-collection walk address must never be marked as
-            // handed out. A blank label writes nothing.
-            viewModel.setDestinationLabel(
-                fragmentSpendBinding.destinationLabelEditText.text?.toString().orEmpty()
-            )
-            if (!viewModel.makeTx()) {
-                unsignedScreen.tryClose()
-                when (viewModel.takeSnapshotError()) {
-                    SendViewModel.PsbtSnapshotError.REBUILD_IN_FLIGHT ->
-                        // #702: a round in flight is the likelier reason
-                        // a rebuild is owed - say that, not "rebuilding".
-                        if (SyncRoundSignal.isRoundInFlight) {
-                            toast(R.string.send_syncing_input_note)
-                        } else {
-                            toast(R.string.send_psbt_rebuilding)
-                        }
-                    SendViewModel.PsbtSnapshotError.UNUSABLE ->
-                        toast(R.string.send_psbt_unusable)
-                    null -> Unit
-                }
-                // #685: no review opens - the tap window closes here.
-                viewModel.endComposeTap()
-                return@setOnClickListener
-            }
-            viewModel.buildTxDiagram()
-            requireActivity().window.statusBarColor = ContextCompat.getColor(requireContext(), R.color.v3_accent)
-            containerTransform(fragmentSpendBinding.fragmentBroadcastTx.unsignedTxView, fragmentSpendBinding.composeBtn)
+            afterBarFrame { composeTap() }
         }
 
         setUpToolbar()
@@ -496,6 +483,66 @@ class SendFragment : Fragment() {
         if (viewModel.isWrongNetworkAddress(scanned)) {
             Toast.makeText(requireContext(), getString(R.string.send_error_wrong_network), Toast.LENGTH_LONG).show()
         }
+    }
+
+    /**
+     * #706: run [work] once a frame carrying the compose bar has been
+     * drawn. The first frame callback runs at the start of the frame
+     * that lays out and draws the bar; the second at the start of the
+     * next, after that frame was handed to the renderer.
+     */
+    private fun afterBarFrame(work: () -> Unit) {
+        val choreographer = Choreographer.getInstance()
+        choreographer.postFrameCallback {
+            choreographer.postFrameCallback {
+                if (_fragmentSpendBinding != null && reviewPending) work()
+            }
+        }
+    }
+
+    /** #706: the Compose-tap work - makeTx, then the diagram build. */
+    private fun composeTap() {
+        // #644: the label typed beside To is written at compose.
+        // Only a typed external destination is labelled - a fresh
+        // own-collection walk address must never be marked as
+        // handed out. A blank label writes nothing.
+        viewModel.setDestinationLabel(
+            fragmentSpendBinding.destinationLabelEditText.text?.toString().orEmpty()
+        )
+        if (!viewModel.makeTx()) {
+            unsignedScreen.tryClose()
+            when (viewModel.takeSnapshotError()) {
+                SendViewModel.PsbtSnapshotError.REBUILD_IN_FLIGHT ->
+                    // #702: a round in flight is the likelier reason
+                    // a rebuild is owed - say that, not "rebuilding".
+                    if (SyncRoundSignal.isRoundInFlight) {
+                        toast(R.string.send_syncing_input_note)
+                    } else {
+                        toast(R.string.send_psbt_rebuilding)
+                    }
+                SendViewModel.PsbtSnapshotError.UNUSABLE ->
+                    toast(R.string.send_psbt_unusable)
+                null -> Unit
+            }
+            // #685: no review opens - the bar comes down here.
+            reviewPending = false
+            viewModel.endComposeTap()
+            return
+        }
+        viewModel.buildTxDiagram()
+    }
+
+    /**
+     * #706: open the review once the diagram has painted and the QR
+     * frames are built, so the bar is up from the tap until the screen
+     * is there - not behind it while the screen is still empty.
+     */
+    private fun openReviewWhenReady() {
+        if (!reviewPending || !diagramLanded || !qrLanded) return
+        reviewPending = false
+        viewModel.endComposeTap()
+        requireActivity().window.statusBarColor = ContextCompat.getColor(requireContext(), R.color.v3_accent)
+        containerTransform(fragmentSpendBinding.fragmentBroadcastTx.unsignedTxView, fragmentSpendBinding.composeBtn)
     }
 
     private fun setUpToolbar() {
@@ -822,6 +869,15 @@ class SendFragment : Fragment() {
      * still close if the two ever diverge.
      */
     private fun closeUnsignedScreen() {
+        // #706: Back while the review is still being built cancels the
+        // compose - nothing is on screen to transform away from.
+        if (reviewPending) {
+            reviewPending = false
+            viewModel.endComposeTap()
+            viewModel.clearReviewedPsbt()
+            unsignedScreen.tryClose()
+            return
+        }
         // #566: the reviewed PSBT does not outlive the screen. The
         // cache file is a separate follow-up and is not deleted here.
         viewModel.clearReviewedPsbt()
@@ -1522,10 +1578,33 @@ class SendFragment : Fragment() {
         // to draw for that, and decoding it is not a PSBT.
         if (uri.isEmpty()) return
         viewModel.viewModelScope.launch(Dispatchers.Default) {
+            // #706: the decode runs here; the frame encode is off the
+            // main thread inside URQRView.
+            val ur = try {
+                UR.fromBytes(RegistryType.CRYPTO_PSBT.type, Hex.decode(uri))
+            } catch (t: Throwable) {
+                Timber.e(t, "QR: the reviewed PSBT did not decode")
+                null
+            }
             withContext(Dispatchers.Main) {
-                fragmentSpendBinding.fragmentBroadcastTx.psbtQRCode.maxFragmentLength = 40
-                fragmentSpendBinding.fragmentBroadcastTx.psbtQRCode.fps = 5
-                fragmentSpendBinding.fragmentBroadcastTx.psbtQRCode.setContent(UR.fromBytes(RegistryType.CRYPTO_PSBT.type,Hex.decode(uri)));
+                val binding = _fragmentSpendBinding ?: return@withContext
+                val qr = binding.fragmentBroadcastTx.psbtQRCode
+                // The review opens once the frames land - a dead build
+                // still releases it, with an empty card.
+                val landed = {
+                    if (reviewPending) {
+                        qrLanded = true
+                        openReviewWhenReady()
+                    }
+                }
+                if (ur == null) {
+                    landed()
+                    return@withContext
+                }
+                qr.setOnFramesReadyListener(landed)
+                qr.maxFragmentLength = 40
+                qr.fps = 5
+                qr.setContent(ur)
             }
         }
     }

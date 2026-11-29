@@ -66,7 +66,9 @@ class ScreenLatchTest {
         assertEquals(1, occurrences(send, "composeBtn.setOnClickListener"))
         assertTrue(send.contains("if (!unsignedScreen.tryOpen()) return@setOnClickListener"))
         assertTrue(send.contains("if (!viewModel.makeTx())"))
-        assertEquals(2, occurrences(send, "unsignedScreen.tryClose()"))
+        // Closes: the compose that produced no PSBT, Back while the
+        // review is still being built (#706), and the open review.
+        assertEquals(3, occurrences(send, "unsignedScreen.tryClose()"))
         assertTrue(send.contains("private fun closeUnsignedScreen()"))
         // Toolbar close, system Back, and a reviewed input that was
         // spent or frozen. Not the definition, which is `closeUnsignedScreen() {`.
