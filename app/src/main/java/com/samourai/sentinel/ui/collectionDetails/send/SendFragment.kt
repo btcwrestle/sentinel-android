@@ -284,9 +284,14 @@ class SendFragment : Fragment() {
             qrCodeString = it
         }
 
-        // #635: paint the pre-QR diagram for the snapshot the screen
-        // just opened - and clear the card when the review closes.
-        viewModel.txDiagram.observe(viewLifecycleOwner) { renderTxDiagram(it) }
+        // #635/#685: paint the pre-QR diagram for the snapshot the
+        // screen just opened - and clear the card when the review
+        // closes. The review painting closes the Compose-tap window:
+        // the pair above the button rests from the tap until here.
+        viewModel.txDiagram.observe(viewLifecycleOwner) {
+            viewModel.endComposeTap()
+            renderTxDiagram(it)
+        }
 
         // #566: a reviewed input was spent or frozen. Close the review
         // and say so. An unrelated coin change does not post this.
@@ -342,13 +347,14 @@ class SendFragment : Fragment() {
             fragmentSpendBinding.composeBtn.alpha = if (it) 1f else 0.6f
         }
 
-        // #669: the compose progress pair - the bar and its line show
-        // while selection validation runs, so the button's wait reads
-        // as work in progress, not as a dead button.
+        // #669/#685: the compose progress pair - the bar and its line
+        // live in the bottom strip now, above the Compose button, and
+        // show while selection validation runs OR the Compose-tap work
+        // does, so the button's wait reads as work in progress, not as
+        // a dead button.
         viewModel.composing.observe(viewLifecycleOwner) { computing ->
-            val compose = fragmentSpendBinding.fragmentComposeTx
-            compose.computingBar.visibility = if (computing) View.VISIBLE else View.GONE
-            compose.computingNote.visibility = if (computing) View.VISIBLE else View.GONE
+            fragmentSpendBinding.computingBar.visibility = if (computing) View.VISIBLE else View.GONE
+            fragmentSpendBinding.computingNote.visibility = if (computing) View.VISIBLE else View.GONE
         }
 
         // #294: say why the button is disabled, on the field responsible.
@@ -432,6 +438,10 @@ class SendFragment : Fragment() {
             // then left that second screen up. A compose that produces
             // no PSBT releases the latch so the form can be retried.
             if (!unsignedScreen.tryOpen()) return@setOnClickListener
+            // #685: the tap work joins the window - makeTx, the diagram
+            // build, the transform. One input is instant; twelve read
+            // as work in progress with the pair up, not a hung button.
+            viewModel.beginComposeTap()
             // #644: the label typed beside To is written at compose.
             // Only a typed external destination is labelled - a fresh
             // own-collection walk address must never be marked as
@@ -454,6 +464,8 @@ class SendFragment : Fragment() {
                         toast(R.string.send_psbt_unusable)
                     null -> Unit
                 }
+                // #685: no review opens - the tap window closes here.
+                viewModel.endComposeTap()
                 return@setOnClickListener
             }
             viewModel.buildTxDiagram()

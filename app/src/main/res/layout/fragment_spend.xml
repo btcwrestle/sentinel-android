@@ -165,7 +165,42 @@
             android:layout_gravity="bottom|center"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="@color/grey_homeActivity">
+            android:background="@color/grey_homeActivity"
+            android:orientation="vertical">
+
+            <!-- #685: the compose progress pair, moved from the compose
+                 card to above the Compose button - the backup import
+                 screen's importTorProgressBar shape. The window covers
+                 the post-tap work too (makeTx, the diagram build, the
+                 container transform), so a many-input compose reads as
+                 work in progress, not a hung button. -->
+            <com.google.android.material.progressindicator.LinearProgressIndicator
+                android:id="@+id/computingBar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="32dp"
+                android:layout_marginEnd="32dp"
+                android:layout_marginTop="8dp"
+                android:indeterminate="true"
+                android:visibility="gone"
+                app:indicatorColor="@color/v3_accent"
+                app:trackColor="@color/md_grey_400"
+                app:trackThickness="4dp" />
+
+            <TextView
+                android:id="@+id/computingNote"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="16dp"
+                android:layout_marginTop="4dp"
+                android:layout_marginEnd="16dp"
+                android:layout_marginBottom="4dp"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:text="@string/send_computing"
+                android:textColor="@color/md_grey_400"
+                android:textSize="12sp"
+                android:visibility="gone" />
 
             <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
                 style="@style/Widget.MaterialComponents.ExtendedFloatingActionButton.Icon"
