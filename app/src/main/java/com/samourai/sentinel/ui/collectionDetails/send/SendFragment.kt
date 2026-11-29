@@ -695,8 +695,8 @@ class SendFragment : Fragment() {
      *
      * An empty address or amount carries no message - the user has not
      * finished typing and does not need telling. Everything else names the
-     * problem: a malformed address, an address for the other network, or an
-     * amount beyond the spendable balance.
+     * problem: a malformed address, an address for the other network, an
+     * amount beyond the spendable balance, or no Dojo paired.
      */
     private fun showSpendBlocker(blocker: SendViewModel.SpendBlocker) {
         val addressError = when (blocker) {
@@ -713,6 +713,10 @@ class SendFragment : Fragment() {
                 getString(R.string.send_error_no_funds)
             SendViewModel.SpendBlocker.INSUFFICIENT_FUNDS ->
                 getString(R.string.send_error_insufficient_funds)
+            // #702: the unpaired refusal names the Dojo - the table only
+            // mirrors the last sync against the previous pairing.
+            SendViewModel.SpendBlocker.NO_DOJO ->
+                getString(R.string.send_error_dojo_not_connected)
             SendViewModel.SpendBlocker.CANNOT_COMPOSE ->
                 getString(R.string.send_error_cannot_compose)
             SendViewModel.SpendBlocker.SELECTION_INSUFFICIENT ->
