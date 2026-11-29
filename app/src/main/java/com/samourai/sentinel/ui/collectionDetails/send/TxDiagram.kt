@@ -38,12 +38,20 @@ internal class TxDiagramOutput(
     val sats: Long,
 )
 
-/** One painted diagram row. [label] is the stored name, when one exists. */
+/**
+ * One painted diagram row. [label] is the stored name, when one
+ * exists. [address] is the raw address the row pays - the
+ * destination row's To string verbatim, a change row's resolved
+ * script address - or null when the row carries none (inputs,
+ * unresolvable scripts). #635: the tap-to-reveal zebra stripe
+ * paints this, never the label.
+ */
 internal data class TxDiagramRow(
     val kind: Kind,
     val label: String?,
     val ordinal: Int,
     val sats: Long,
+    val address: String? = null,
 ) {
     enum class Kind { INPUT, DESTINATION, CHANGE }
 }
@@ -93,10 +101,15 @@ internal fun diagramFor(
             destinationSeen = true
             paymentSats = output.sats
         }
-        val name = if (isDestination) {
+        // #635: the row's own address, resolved once for both the
+        // label lookup and the zebra reveal. A destination row pays
+        // the composer's To string verbatim; every other output is
+        // change, resolved from its script, or null when it does not
+        // resolve (the label lookup keeps its ""-keyed miss).
+        val rowAddress: String? = if (isDestination) {
             destinationAddress
         } else {
-            addressOfScript(output.script, params) ?: ""
+            addressOfScript(output.script, params)
         }
         rows.add(
             TxDiagramRow(
@@ -105,9 +118,10 @@ internal fun diagramFor(
                 } else {
                     TxDiagramRow.Kind.CHANGE
                 },
-                label = addressLabels[name],
+                label = addressLabels[rowAddress ?: ""],
                 ordinal = 0,
                 sats = output.sats,
+                address = rowAddress,
             )
         )
     }

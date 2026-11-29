@@ -133,4 +133,42 @@ class TxDiagramTest {
         assertEquals(0L, unmatched.paymentSats)
         assertFalse(unmatched.spendsEntirely)
     }
+
+    /**
+     * #635: the zebra reveal's data - the destination row carries
+     * the composer's To string verbatim, a change row carries its
+     * script's resolved address, and inputs carry none.
+     */
+    @Test
+    fun `rows carry their raw addresses - destination to string, change resolved`() {
+        val destination = addressOf(destinationKey)
+        val change = addressOf(changeKey)
+        val diagram = diagramFor(
+            inputs = listOf(TxDiagramInput(outpoint = "tx-a:0", sats = 10_000L)),
+            outputs = listOf(
+                TxDiagramOutput(scriptOf(destination), 12_000L),
+                TxDiagramOutput(scriptOf(change), 1_700L),
+            ),
+            destinationAddress = destination,
+            params = params,
+            coinLabels = emptyMap(),
+            addressLabels = emptyMap(),
+        )
+        assertNull(diagram.rows[0].address)
+        assertEquals(destination, diagram.rows[1].address)
+        assertEquals(change, diagram.rows[2].address)
+        // The label lookup keeps its miss shape: an unlabelled
+        // destination still resolves, an unresolvable change stays
+        // address-less without breaking the label lookup.
+        val labelled = diagramFor(
+            inputs = emptyList(),
+            outputs = listOf(TxDiagramOutput(scriptOf(destination), 12_000L)),
+            destinationAddress = destination,
+            params = params,
+            coinLabels = emptyMap(),
+            addressLabels = mapOf(destination to "payee"),
+        )
+        assertEquals("payee", labelled.rows[0].label)
+        assertEquals(destination, labelled.rows[0].address)
+    }
 }
