@@ -147,11 +147,14 @@ class SendViewModel : ViewModel() {
     val validSpend: LiveData<Boolean> = _validSpend
 
     /**
-     * #669: true while selection validation (the compose) runs.
-     * Opened where the compose window opens, closed on every verdict:
-     * a refusal through [block], a landed verdict on the publish,
-     * a dead job in the outer catch. Back out of the screen cancels
-     * the job outright, so the flag lives and dies with the screen.
+     * #669/#685: true while selection validation runs, or while the
+     * Compose-tap work does - makeTx, the diagram build, the
+     * container transform (#685). Opened where the compose window
+     * opens and at the tap; closed on every verdict - a refusal
+     * through [block], a landed verdict on the publish, a dead job
+     * in the outer catch, the review painting or the tap refusing
+     * (#685). Back out of the screen cancels the job outright, so
+     * the flag lives and dies with the screen.
      */
     private val _composing = MutableLiveData(false)
     val composing: LiveData<Boolean> = _composing
@@ -722,6 +725,22 @@ class SendViewModel : ViewModel() {
         if (feeInvalid) return
         feeInvalid = true
         prepareSpend()
+    }
+
+    /**
+     * #685: open the Compose-tap window - the pair above the button
+     * stays up from the tap through makeTx, the diagram build, and
+     * the container transform, so a many-input compose reads as work
+     * in progress, not a hung button. Main thread, like every door
+     * that flips [_composing]: setValue, not postValue.
+     */
+    fun beginComposeTap() {
+        _composing.value = true
+    }
+
+    /** #685: the review painted, or the tap refused - window closed. */
+    fun endComposeTap() {
+        _composing.value = false
     }
 
     /**
