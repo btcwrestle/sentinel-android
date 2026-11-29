@@ -52,6 +52,7 @@ class ExplorerProbeCoordinator(
     private var retryJob: Job? = null
     private var generation: Int = 0
     private var checkStartedAtMs: Long? = null
+    private var retrying = false
 
     /** A visit. The retry count starts over, and [refresh] may open a socket. */
     fun onScreenStart() {
@@ -64,6 +65,7 @@ class ExplorerProbeCoordinator(
     fun onScreenStop() {
         screenVisible = false
         checkStartedAtMs = null
+        retrying = false
         cancel()
     }
 
@@ -179,6 +181,7 @@ class ExplorerProbeCoordinator(
         val base = ExplorerBinding.probeBase(request.resolution) ?: return
         val endpoint = request.socksEndpoint?.takeIf { it.isNotBlank() } ?: return
         repository.forgetProbe()
+        retrying = true
         markChecking(resetClock = true)
         session = Session(request.socksGeneration, endpoint)
         attempt = Attempt(key, base, endpoint)
@@ -215,31 +218,24 @@ class ExplorerProbeCoordinator(
         )
     }
 
-    fun checkingCue(request: ExplorerProbeRequest): Boolean {
-        val key = explorerProbeKey(request.resolution) ?: return false
-        if (!shouldKeepLastGreen(key, request)) return false
-        return inFlight != null || outcome == ExplorerProbeOutcome.PENDING
+    fun checkingCue(request: ExplorerProbeRequest): Boolean = false
+
+    internal fun liveliness(request: ExplorerProbeRequest): NetworkRowLiveliness.Decision {
+        val key = explorerProbeKey(request.resolution)
+        val confirmed = repository.lastConfirmed()?.takeIf { key != null && it.key == key }
+        val hardFailure = !retrying && outcome == ExplorerProbeOutcome.UNREACHABLE
+        return NetworkRowLiveliness.decide(
+            hardFailure = hardFailure,
+            confirmedAtMillis = confirmed?.atMillis,
+            checkingSinceMillis = checkStartedAtMs,
+            now = now(),
+            retrying = retrying,
+        )
     }
 
     fun showRetry(request: ExplorerProbeRequest): Boolean {
         val state = health(request)
-        val key = explorerProbeKey(request.resolution)
-        val confirmed = repository.lastConfirmed()?.takeIf { key != null && it.key == key }
-        val hardFailure = state.health == ExplorerHealth.UNREACHABLE
-        val checkingSince = when {
-            state.health == ExplorerHealth.CHECKING ||
-                state.health == ExplorerHealth.UNCONFIRMED ||
-                state.health == ExplorerHealth.TOR_STARTING ->
-                checkStartedAtMs ?: repository.rememberedProbe()?.atMillis
-            else -> null
-        }
-        val reason = NetworkRowLiveliness.retryReason(
-            hardFailure = hardFailure,
-            confirmedAtMillis = confirmed?.atMillis,
-            now = now(),
-            checkingSinceMillis = checkingSince,
-        )
-        return explorerRowRetryable(state.health, NetworkRowLiveliness.showRetry(reason))
+        return explorerRowRetryable(state.health, liveliness(request).showRetry)
     }
 
     private fun shouldKeepLastGreen(key: String, request: ExplorerProbeRequest): Boolean {
@@ -253,7 +249,7 @@ class ExplorerProbeCoordinator(
         }
         val confirmed = repository.lastConfirmed() ?: return false
         if (confirmed.key != key) return false
-        return NetworkRowLiveliness.withinGrace(confirmed.atMillis, now())
+        return NetworkRowLiveliness.holdLastGood(confirmed.atMillis, checkStartedAtMs, now())
     }
 
     private fun paintRemembered(key: String) {
@@ -335,6 +331,7 @@ class ExplorerProbeCoordinator(
         } ?: return false
         outcome = stored
         checkStartedAtMs = null
+        retrying = false
         repository.rememberProbe(key, stored, now(), socksGeneration, endpoint)
         return true
     }

@@ -24,7 +24,7 @@ class ExplorerProbeMemoryTest {
     }
 
     @Test
-    fun `the grace window is inclusive and a stale reachable result is not kept green`() {
+    fun `the grace window is inclusive and a stale reachable result is kept as last good`() {
         val window = ExplorerProbeMemory.FRESH_FOR_MS
         assertTrue(window in 60_000L..10 * 60_000L)
         val atEdge = ExplorerProbeMemory.decide(record(ExplorerProbeOutcome.REACHABLE, now - window), key, now)
@@ -41,8 +41,8 @@ class ExplorerProbeMemoryTest {
             key,
             now,
         )
-        assertEquals(ExplorerProbeMemory.Plan.PROBE_UNKNOWN, pastReachable.plan)
-        assertEquals(ExplorerProbeOutcome.PENDING, pastReachable.outcome)
+        assertEquals(ExplorerProbeMemory.Plan.REPROBE_KEEPING_LAST, pastReachable.plan)
+        assertEquals(ExplorerProbeOutcome.REACHABLE, pastReachable.outcome)
         val backwards = ExplorerProbeMemory.decide(
             record(ExplorerProbeOutcome.REACHABLE, now + 5_000),
             key,

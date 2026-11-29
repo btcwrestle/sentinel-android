@@ -4,6 +4,7 @@ import com.samourai.sentinel.tor.EnumTorState
 
 internal enum class TorRowTone {
     GREEN,
+    QUIET,
     AMBER,
     RED,
 }
@@ -12,7 +13,6 @@ internal data class TorRowPresentation(
     val tone: TorRowTone,
     /** When true, the status line is the usual "Enabled" copy. */
     val showEnabledText: Boolean,
-    val checkingCue: Boolean,
     val showRetry: Boolean,
     val recordConfirmed: Boolean,
     val clearConfirmed: Boolean,
@@ -42,6 +42,15 @@ internal object TorStatusMemory {
         if (gapStartedAt == null) gapStartedAt = now
     }
 
+    /**
+     * If Tor is already ready and nothing has been recorded this
+     * process, seed the last-known-good timestamp so the Network
+     * page does not open into a cold unknown gap.
+     */
+    fun seedFromReady(ready: Boolean, now: Long) {
+        if (ready && lastConfirmedAt == null) recordConfirmed(now)
+    }
+
     fun clear() {
         lastConfirmedAt = null
         gapStartedAt = null
@@ -50,9 +59,12 @@ internal object TorStatusMemory {
 
 /**
  * Network-screen Tor row. Grace applies only to a missing or incomplete
- * snapshot after a confirmed connection. `OFF`, `STOPPING`, and a fresh
- * bootstrap (`STARTING`, or `ON` with progress 1–99) change at once and
- * never paint a stale green.
+ * snapshot after a confirmed connection, and is measured from when the
+ * gap started. During that window the row stays on the last "Enabled"
+ * (green) state with no checking cue. `OFF`, `STOPPING`, and a fresh
+ * bootstrap (`STARTING`, or `ON` with progress 1–99) change at once
+ * and never paint a stale green. A cold gap with no prior confirmation
+ * stays quiet until a result arrives or the window lapses.
  */
 internal object TorStatusRow {
 
@@ -70,7 +82,6 @@ internal object TorStatusRow {
                 return TorRowPresentation(
                     tone = TorRowTone.RED,
                     showEnabledText = false,
-                    checkingCue = false,
                     showRetry = state == EnumTorState.OFF,
                     recordConfirmed = false,
                     clearConfirmed = true,
@@ -79,7 +90,6 @@ internal object TorStatusRow {
                 return TorRowPresentation(
                     tone = TorRowTone.AMBER,
                     showEnabledText = false,
-                    checkingCue = false,
                     showRetry = false,
                     recordConfirmed = false,
                     clearConfirmed = true,
@@ -89,7 +99,6 @@ internal object TorStatusRow {
                     return TorRowPresentation(
                         tone = TorRowTone.AMBER,
                         showEnabledText = false,
-                        checkingCue = false,
                         showRetry = false,
                         recordConfirmed = false,
                         clearConfirmed = true,
@@ -99,7 +108,6 @@ internal object TorStatusRow {
                     return TorRowPresentation(
                         tone = TorRowTone.GREEN,
                         showEnabledText = true,
-                        checkingCue = false,
                         showRetry = false,
                         recordConfirmed = true,
                         clearConfirmed = false,
@@ -107,33 +115,36 @@ internal object TorStatusRow {
                 }
                 // ON, bootstrap complete or not yet reported, SOCKS or
                 // readiness not published: the only gap that gets grace.
-                if (NetworkRowLiveliness.withinGrace(lastConfirmedAt, now, graceMs)) {
-                    return TorRowPresentation(
+                val decision = NetworkRowLiveliness.decide(
+                    hardFailure = false,
+                    confirmedAtMillis = lastConfirmedAt,
+                    checkingSinceMillis = gapStartedAt,
+                    now = now,
+                    graceMs = graceMs,
+                )
+                return when (decision.phase) {
+                    NetworkRowLiveliness.Phase.LAST_GOOD -> TorRowPresentation(
                         tone = TorRowTone.GREEN,
                         showEnabledText = true,
-                        checkingCue = true,
+                        showRetry = false,
+                        recordConfirmed = false,
+                        clearConfirmed = false,
+                    )
+                    NetworkRowLiveliness.Phase.GRACE_EXCEEDED -> TorRowPresentation(
+                        tone = TorRowTone.AMBER,
+                        showEnabledText = false,
+                        showRetry = true,
+                        recordConfirmed = false,
+                        clearConfirmed = false,
+                    )
+                    else -> TorRowPresentation(
+                        tone = TorRowTone.QUIET,
+                        showEnabledText = false,
                         showRetry = false,
                         recordConfirmed = false,
                         clearConfirmed = false,
                     )
                 }
-                val retry = NetworkRowLiveliness.showRetry(
-                    NetworkRowLiveliness.retryReason(
-                        hardFailure = false,
-                        confirmedAtMillis = lastConfirmedAt,
-                        now = now,
-                        checkingSinceMillis = gapStartedAt,
-                        graceMs = graceMs,
-                    ),
-                )
-                return TorRowPresentation(
-                    tone = TorRowTone.AMBER,
-                    showEnabledText = false,
-                    checkingCue = true,
-                    showRetry = retry,
-                    recordConfirmed = false,
-                    clearConfirmed = false,
-                )
             }
         }
     }

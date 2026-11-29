@@ -59,24 +59,23 @@ class TorStatusRowTest {
         assertEquals(TorRowTone.GREEN, row.tone)
         assertTrue(row.showEnabledText)
         assertTrue(row.recordConfirmed)
-        assertFalse(row.checkingCue)
         assertFalse(row.showRetry)
     }
 
     @Test
-    fun anUnknownGapKeepsLastGreenInsideTheWindowAndDropsAfter() {
+    fun anUnknownGapKeepsLastGreenQuietlyFromWhenTheGapStarted() {
         val held = TorStatusRow.present(
             EnumTorState.ON, 100, torReady = false,
-            lastConfirmedAt = now - 1_000, now = now,
+            lastConfirmedAt = now - grace * 5, now = now,
+            gapStartedAt = now - 1_000,
         )
         assertEquals(TorRowTone.GREEN, held.tone)
         assertTrue(held.showEnabledText)
-        assertTrue(held.checkingCue)
         assertFalse(held.showRetry)
         assertFalse(held.clearConfirmed)
         val stale = TorStatusRow.present(
             EnumTorState.ON, 100, torReady = false,
-            lastConfirmedAt = now - grace - 1, now = now,
+            lastConfirmedAt = now - grace * 5, now = now,
             gapStartedAt = now - grace - 1,
         )
         assertEquals(TorRowTone.AMBER, stale.tone)
@@ -87,13 +86,13 @@ class TorStatusRowTest {
             lastConfirmedAt = null, now = now,
             gapStartedAt = now,
         )
-        assertEquals(TorRowTone.AMBER, cold.tone)
+        assertEquals(TorRowTone.QUIET, cold.tone)
         assertFalse(cold.showEnabledText)
         assertFalse(cold.showRetry)
     }
 
     @Test
-    fun memoryRecordsAndClearsTheConfirmedTimestamp() {
+    fun memoryRecordsClearsAndSeedsTheConfirmedTimestamp() {
         TorStatusMemory.clear()
         TorStatusMemory.recordConfirmed(now)
         assertEquals(now, TorStatusMemory.lastConfirmedAt)
@@ -104,5 +103,12 @@ class TorStatusRowTest {
         TorStatusMemory.clear()
         assertEquals(null, TorStatusMemory.lastConfirmedAt)
         assertEquals(null, TorStatusMemory.gapStartedAt)
+        TorStatusMemory.seedFromReady(ready = false, now = now)
+        assertEquals(null, TorStatusMemory.lastConfirmedAt)
+        TorStatusMemory.seedFromReady(ready = true, now = now)
+        assertEquals(now, TorStatusMemory.lastConfirmedAt)
+        TorStatusMemory.seedFromReady(ready = true, now = now + 50)
+        assertEquals(now, TorStatusMemory.lastConfirmedAt)
+        TorStatusMemory.clear()
     }
 }

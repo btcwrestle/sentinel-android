@@ -4,6 +4,7 @@ import com.samourai.sentinel.core.DojoContact
 
 internal enum class DojoRowTone {
     GREEN,
+    QUIET,
     AMBER,
     RED,
 }
@@ -11,24 +12,27 @@ internal enum class DojoRowTone {
 internal data class DojoRowPresentation(
     val text: String,
     val tone: DojoRowTone,
-    val checkingCue: Boolean = false,
     val showRetry: Boolean = false,
 )
 
 /**
  * Network screen Dojo row, from [DojoContact] rather than from pairing.
  *
- * A recent successful contact stays green for [NetworkRowLiveliness.GRACE_MS]
- * while a re-check runs, with only a checking cue. Past that window, or
- * when nothing has been confirmed, the row is amber. Hard failures
- * (a Dojo error or an unreachable host) change at once and offer
- * "Tap to retry". Tor down never paints green: the check is Tor-only
- * and fail-closed. A brief not-ready gap can keep the last green.
+ * A last successful contact stays "Connected" (green) for
+ * [NetworkRowLiveliness.GRACE_MS] while a re-check runs, with no
+ * checking cue. The window is measured from when the check started.
+ * With no prior contact, the row stays on a quiet "Not checked yet"
+ * until a result arrives or the window lapses. Hard failures (a Dojo
+ * error or an unreachable host) change at once and offer "Tap to
+ * retry". A retry in flight uses the shared "Checking…" line. Tor
+ * down never paints green: the check is Tor-only and fail-closed.
+ * A brief not-ready gap can keep the last green.
  */
 internal object DojoStatusRow {
     const val CONNECTED = "Connected"
-    const val CHECKING = "Paired, checking\u2026"
-    const val NOT_CHECKED = "Paired, not checked yet"
+    const val CHECKING = NetworkRowLiveliness.CHECKING
+    const val NOT_CHECKED = NetworkRowLiveliness.NOT_CHECKED
+    const val COULD_NOT_CONFIRM = NetworkRowLiveliness.COULD_NOT_CONFIRM
     const val DOJO_ERROR = "Dojo returned an error"
     const val UNREACHABLE = "Could not reach Dojo"
 
@@ -42,59 +46,48 @@ internal object DojoStatusRow {
         checking: Boolean,
         torDown: Boolean = false,
         checkingSinceMillis: Long? = null,
+        retrying: Boolean = false,
     ): DojoRowPresentation {
-        if (torDown) {
-            return DojoRowPresentation(NOT_CHECKED, DojoRowTone.AMBER)
+        if (torDown && !retrying) {
+            return DojoRowPresentation(NOT_CHECKED, DojoRowTone.QUIET)
         }
-        if (!torReady) {
+        if (!torReady && !retrying) {
             val reachable = contact as? DojoContact.Reachable
-            if (reachable != null && NetworkRowLiveliness.withinGrace(reachable.atMillis, now)) {
-                return DojoRowPresentation(
-                    CONNECTED,
-                    DojoRowTone.GREEN,
-                    checkingCue = true,
-                )
+            val decision = NetworkRowLiveliness.decide(
+                hardFailure = false,
+                confirmedAtMillis = reachable?.atMillis,
+                checkingSinceMillis = checkingSinceMillis,
+                now = now,
+                retrying = false,
+            )
+            if (decision.phase == NetworkRowLiveliness.Phase.LAST_GOOD) {
+                return DojoRowPresentation(CONNECTED, DojoRowTone.GREEN)
             }
-            return DojoRowPresentation(NOT_CHECKED, DojoRowTone.AMBER)
+            return DojoRowPresentation(NOT_CHECKED, DojoRowTone.QUIET)
         }
-        val retry = NetworkRowLiveliness.retryReason(
-            hardFailure = contact is DojoContact.DojoError || contact is DojoContact.Unreachable,
+        val hardFailure = contact is DojoContact.DojoError || contact is DojoContact.Unreachable
+        val decision = NetworkRowLiveliness.decide(
+            hardFailure = hardFailure,
             confirmedAtMillis = (contact as? DojoContact.Reachable)?.atMillis,
+            checkingSinceMillis = if (checking || retrying) checkingSinceMillis else null,
             now = now,
-            checkingSinceMillis = if (checking) checkingSinceMillis else null,
+            retrying = retrying,
         )
-        val showRetry = NetworkRowLiveliness.showRetry(retry)
-        return when (contact) {
-            is DojoContact.Unknown -> DojoRowPresentation(
-                if (checking) CHECKING else NOT_CHECKED,
-                DojoRowTone.AMBER,
-                showRetry = showRetry,
-            )
-            is DojoContact.Reachable -> {
-                if (NetworkRowLiveliness.withinGrace(contact.atMillis, now)) {
-                    DojoRowPresentation(
-                        CONNECTED,
-                        DojoRowTone.GREEN,
-                        checkingCue = checking,
-                    )
-                } else {
-                    DojoRowPresentation(
-                        if (checking) CHECKING else NOT_CHECKED,
-                        DojoRowTone.AMBER,
-                        showRetry = true,
-                    )
-                }
+        return when (decision.phase) {
+            NetworkRowLiveliness.Phase.LAST_GOOD ->
+                DojoRowPresentation(CONNECTED, DojoRowTone.GREEN)
+            NetworkRowLiveliness.Phase.UNCHECKED ->
+                DojoRowPresentation(NOT_CHECKED, DojoRowTone.QUIET)
+            NetworkRowLiveliness.Phase.RETRYING ->
+                DojoRowPresentation(CHECKING, DojoRowTone.QUIET)
+            NetworkRowLiveliness.Phase.GRACE_EXCEEDED ->
+                DojoRowPresentation(COULD_NOT_CONFIRM, DojoRowTone.AMBER, showRetry = true)
+            NetworkRowLiveliness.Phase.HARD_FAILURE -> when (contact) {
+                is DojoContact.Unreachable ->
+                    DojoRowPresentation(UNREACHABLE, DojoRowTone.RED, showRetry = true)
+                else ->
+                    DojoRowPresentation(DOJO_ERROR, DojoRowTone.AMBER, showRetry = true)
             }
-            is DojoContact.DojoError -> DojoRowPresentation(
-                DOJO_ERROR,
-                DojoRowTone.AMBER,
-                showRetry = true,
-            )
-            is DojoContact.Unreachable -> DojoRowPresentation(
-                UNREACHABLE,
-                DojoRowTone.RED,
-                showRetry = true,
-            )
         }
     }
 

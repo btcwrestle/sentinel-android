@@ -27,10 +27,11 @@ enum class ExplorerProbeOutcome {
 /**
  * Last probe for one bound explorer. Held by [ExplorerRepository]
  * so a new Network screen can paint it before the next check.
- * A reachable result younger than [FRESH_FOR_MS] (the liveliness
- * grace window) stays green while a new check runs in the
- * background. Past that window it is painted as unknown (amber)
- * until a new confirmation arrives. A timeout
+ * A reachable result is kept as last-known-good while a new
+ * check runs. The liveliness window is measured from when that
+ * check started, not from the age of the last success, so an
+ * older reachable result still paints green for up to
+ * [FRESH_FOR_MS]. A timeout
  * ([ExplorerProbeOutcome.UNCONFIRMED]) stays fresh only for
  * [UNCONFIRMED_FRESH_FOR_MS], so a cold Tor circuit does not sit
  * on the row for the whole grace window. A different explorer, or
@@ -87,8 +88,14 @@ object ExplorerProbeMemory {
         val age = nowMillis - record.atMillis
         val fresh = age in 0..window
         if (!fresh && record.outcome == ExplorerProbeOutcome.REACHABLE) {
-            // Past the grace window: do not keep a stale green.
-            return Decision(Plan.PROBE_UNKNOWN, ExplorerProbeOutcome.PENDING)
+            if (age < 0) {
+                return Decision(Plan.PROBE_UNKNOWN, ExplorerProbeOutcome.PENDING)
+            }
+            // Older than the freshness window: still the last-known
+            // good state. Re-check in the background and hold green
+            // for the liveliness grace, which is measured from the
+            // start of that check.
+            return Decision(Plan.REPROBE_KEEPING_LAST, record.outcome)
         }
         val plan = if (fresh) Plan.USE_FRESH else Plan.REPROBE_KEEPING_LAST
         return Decision(plan, record.outcome)
