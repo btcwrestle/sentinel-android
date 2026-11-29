@@ -744,4 +744,6 @@
     <!-- #669: the compose progress note - shown while selection
          validation runs, so the button reads as busy, not dead. -->
     <string name="send_computing" translatable="false">Calculating…</string>
+    <!-- #706: the same note from the Compose tap until the review opens. -->
+    <string name="send_composing" translatable="false">Composing…</string>
     </resources>

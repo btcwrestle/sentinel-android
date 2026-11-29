@@ -367,6 +367,11 @@ class SendFragment : Fragment() {
             val show = computing || reviewPending
             fragmentSpendBinding.computingBar.visibility = if (show) View.VISIBLE else View.GONE
             fragmentSpendBinding.computingNote.visibility = if (show) View.VISIBLE else View.GONE
+            // From the tap on the note says what is happening now:
+            // composing. Before it, the inputs and fee are calculating.
+            fragmentSpendBinding.computingNote.setText(
+                if (reviewPending) R.string.send_composing else R.string.send_computing
+            )
         }
 
         // #294: say why the button is disabled, on the field responsible.
