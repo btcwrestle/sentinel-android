@@ -216,7 +216,7 @@ object BackupCodec {
 
     private fun decryptLegacy(payload: String, version: Int, password: String): String {
         val passwordChars = CharSequenceX(password)
-        val plain = try {
+        return try {
             if (version == 1) {
                 AESUtil.decrypt(payload, passwordChars, AESUtil.DefaultPBKDF2Iterations)
             } else {
@@ -229,10 +229,6 @@ object BackupCodec {
         } catch (e: Exception) {
             throw BackupDecryptException("Unable to decrypt", e)
         }
-        if (plain.indexOf('\uFFFD') >= 0) {
-            throw BackupDecryptException("Unable to decrypt")
-        }
-        return plain
     }
 
     private fun intField(json: JSONObject, key: String): Int? {

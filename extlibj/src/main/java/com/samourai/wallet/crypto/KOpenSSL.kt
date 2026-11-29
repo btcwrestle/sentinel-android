@@ -20,7 +20,8 @@ package com.samourai.wallet.crypto
 import org.bouncycastle.crypto.digests.SHA256Digest
 import org.bouncycastle.crypto.params.KeyParameter
 import java.nio.ByteBuffer
-import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
+import java.nio.charset.StandardCharsets
 import java.security.InvalidAlgorithmParameterException
 import java.security.InvalidKeyException
 import java.security.NoSuchAlgorithmException
@@ -72,7 +73,10 @@ class KOpenSSL {
         @JvmStatic
         fun isValidUTF8(input: ByteArray): Boolean {
             return try {
-                Charset.forName("UTF-8").newDecoder().decode(ByteBuffer.wrap(input))
+                StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(input))
                 true
             } catch (e: CharacterCodingException) {
                 false
