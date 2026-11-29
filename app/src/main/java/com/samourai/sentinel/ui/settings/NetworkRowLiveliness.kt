@@ -58,9 +58,13 @@ internal object NetworkRowLiveliness {
     }
 
     /**
-     * Keep the last-known-good state while no re-check is running,
-     * or while the current check or gap is still inside [graceMs].
-     * The confirmation's own age is not what ends the window.
+     * Keep the last-known-good state while no re-check or gap is
+     * running, or while the current check or gap is still inside
+     * [graceMs]. A null [checkingSinceMillis] is only the idle
+     * case after a success while still ready. A not-ready gap or
+     * a re-check must start a clock; otherwise the 60s bound
+     * never ends. The confirmation's own age is not what ends
+     * the window.
      */
     fun holdLastGood(
         confirmedAtMillis: Long?,

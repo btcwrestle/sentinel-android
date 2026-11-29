@@ -272,15 +272,6 @@
                         android:layout_height="wrap_content"
                         android:text="Disabled" />
 
-                    <ProgressBar
-                        android:id="@+id/network_tor_checking"
-                        style="?android:attr/progressBarStyleSmall"
-                        android:layout_width="12dp"
-                        android:layout_height="12dp"
-                        android:layout_marginTop="2dp"
-                        android:indeterminate="true"
-                        android:visibility="gone" />
-
                     <TextView
                         android:id="@+id/network_tor_detail"
                         android:layout_width="wrap_content"
@@ -377,15 +368,6 @@
                                 android:hyphenationFrequency="none"
                                 android:text="Disabled" />
 
-                            <ProgressBar
-                                android:id="@+id/network_dojo_checking"
-                                style="?android:attr/progressBarStyleSmall"
-                                android:layout_width="12dp"
-                                android:layout_height="12dp"
-                                android:layout_marginTop="2dp"
-                                android:indeterminate="true"
-                                android:visibility="gone" />
-
                             <TextView
                                 android:id="@+id/network_dojo_detail"
                                 android:layout_width="match_parent"
@@ -464,15 +446,6 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="@string/explorer_status_checking" />
-
-                    <ProgressBar
-                        android:id="@+id/network_explorer_checking"
-                        style="?android:attr/progressBarStyleSmall"
-                        android:layout_width="12dp"
-                        android:layout_height="12dp"
-                        android:layout_marginTop="2dp"
-                        android:indeterminate="true"
-                        android:visibility="gone" />
 
                     <TextView
                         android:id="@+id/network_explorer_detail"

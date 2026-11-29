@@ -427,22 +427,31 @@ class NetworkActivity : SentinelActivity() {
             // #158: a burst in flight or a partial registration still
             // owns the text. The color and the rest label come from the
             // last real Dojo contact, not from the pairing existing.
-            val torState = SentinelTorManager.getTorState().state
-            val torDown = torState == EnumTorState.OFF || torState == EnumTorState.STOPPING
+            val tor = SentinelTorManager.getTorState()
+            val torDown = tor.state == EnumTorState.OFF || tor.state == EnumTorState.STOPPING
+            val torBootstrapping = tor.state == EnumTorState.STARTING ||
+                (tor.state == EnumTorState.ON && tor.progressIndicator in 1..99)
             val torReady = !SentinelState.isTorRequired() || SentinelTorManager.isTorReady()
             val checking = dojoProbe?.isActive == true
-            if (checking && dojoCheckingSince == null) {
-                dojoCheckingSince = System.currentTimeMillis()
-            }
-            if (!checking) dojoCheckingSince = null
+            val now = System.currentTimeMillis()
+            dojoCheckingSince = DojoStatusRow.nextCheckingSince(
+                current = dojoCheckingSince,
+                now = now,
+                checking = checking,
+                retrying = dojoRetrying,
+                torReady = torReady,
+                torDown = torDown,
+                torBootstrapping = torBootstrapping,
+            )
             val row = DojoStatusRow.present(
                 contact = DojoReachability.current,
-                now = System.currentTimeMillis(),
+                now = now,
                 torReady = torReady,
                 checking = checking,
                 torDown = torDown,
                 checkingSinceMillis = dojoCheckingSince,
                 retrying = dojoRetrying,
+                torBootstrapping = torBootstrapping,
             )
             val text = KeyRegistrationBurst.statusText(row.text)
             // A burst label (progress or residue) is long: full width.

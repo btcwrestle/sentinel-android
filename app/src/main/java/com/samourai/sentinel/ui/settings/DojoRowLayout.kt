@@ -36,11 +36,10 @@ internal object DojoRowLayout {
         val target = row.findViewById<ViewGroup>(
             if (wide) R.id.network_dojo_column else R.id.network_dojo_title_block
         ) ?: return
-        // Status, checking cue, and "Tap to retry" travel together so the
-        // cue and retry line stay under the status in both placements.
+        // Status and "Tap to retry" travel together so the retry
+        // line stays under the status in both placements.
         val moving = listOf(
             row.findViewById<View>(R.id.network_dojo_status),
-            row.findViewById<View>(R.id.network_dojo_checking),
             row.findViewById<View>(R.id.network_dojo_detail),
         )
         if (moving[0] == null) return

@@ -113,9 +113,12 @@ class ExplorerProbeCoordinator(
         if (!ready || key == null || base == null || endpoint == null) {
             attempt = null
             if (key == null || base == null) cancelInFlight()
-            if (key != null && shouldKeepLastGreen(key, request)) {
-                paintRemembered(key)
-                return
+            if (key != null && canHoldLastGreen(key, request)) {
+                if (checkStartedAtMs == null) checkStartedAtMs = now()
+                if (shouldKeepLastGreen(key, request)) {
+                    outcome = ExplorerProbeOutcome.REACHABLE
+                    return
+                }
             }
             outcome = if (
                 resolution is ExplorerBinding.ExplorerResolution.Bound &&
@@ -126,7 +129,7 @@ class ExplorerProbeCoordinator(
             } else {
                 ExplorerProbeOutcome.PENDING
             }
-            if (outcome != ExplorerProbeOutcome.PENDING) checkStartedAtMs = null
+            if (outcome != ExplorerProbeOutcome.PENDING) clearCheckClockIfIdle()
             else if (checkStartedAtMs == null) checkStartedAtMs = now()
             return
         }
@@ -145,7 +148,7 @@ class ExplorerProbeCoordinator(
         when (decision.plan) {
             ExplorerProbeMemory.Plan.USE_FRESH -> {
                 outcome = decision.outcome
-                checkStartedAtMs = null
+                clearCheckClockIfIdle()
                 val age = if (record != null && record.key == key) now() - record.atMillis else 0L
                 ExplorerProbeLog.cacheHit(base, decision.outcome.name, age)
                 // Re-verify a still-green row in the background.
@@ -156,7 +159,7 @@ class ExplorerProbeCoordinator(
             }
             ExplorerProbeMemory.Plan.REPROBE_KEEPING_LAST -> {
                 outcome = decision.outcome
-                checkStartedAtMs = null
+                clearCheckClockIfIdle()
                 startIfIdle(key, base, endpoint)
             }
             ExplorerProbeMemory.Plan.PROBE_UNKNOWN -> {
@@ -197,6 +200,24 @@ class ExplorerProbeCoordinator(
     }
 
     fun health(request: ExplorerProbeRequest): ExplorerHealthState {
+        val decision = liveliness(request)
+        val bootstrappingOrDown =
+            request.torState == EnumTorState.OFF ||
+                request.torState == EnumTorState.STOPPING ||
+                request.torState == EnumTorState.STARTING ||
+                (request.torState == EnumTorState.ON && request.torProgress in 1..99)
+        // After 60s in an ON-not-ready gap (or a lapsed re-check
+        // while still ready), show "Could not confirm" instead of
+        // keeping last green or masking it as "Tor starting".
+        if (!bootstrappingOrDown &&
+            decision.phase == NetworkRowLiveliness.Phase.GRACE_EXCEEDED
+        ) {
+            val bound = request.resolution as? ExplorerBinding.ExplorerResolution.Bound
+            return ExplorerHealthState(
+                ExplorerHealth.UNCONFIRMED,
+                bound?.let { ExplorerBinding.hostLabel(it) },
+            )
+        }
         val key = explorerProbeKey(request.resolution)
         val keepGreen = key != null && shouldKeepLastGreen(key, request)
         val torReady = request.ready || keepGreen
@@ -238,7 +259,7 @@ class ExplorerProbeCoordinator(
         return explorerRowRetryable(state.health, liveliness(request).showRetry)
     }
 
-    private fun shouldKeepLastGreen(key: String, request: ExplorerProbeRequest): Boolean {
+    private fun canHoldLastGreen(key: String, request: ExplorerProbeRequest): Boolean {
         if (request.torState == EnumTorState.OFF || request.torState == EnumTorState.STOPPING) {
             return false
         }
@@ -248,7 +269,15 @@ class ExplorerProbeCoordinator(
             return false
         }
         val confirmed = repository.lastConfirmed() ?: return false
-        if (confirmed.key != key) return false
+        return confirmed.key == key
+    }
+
+    private fun shouldKeepLastGreen(key: String, request: ExplorerProbeRequest): Boolean {
+        if (!canHoldLastGreen(key, request)) return false
+        // A not-ready gap with no clock is not idle-after-success.
+        // The caller starts the clock first, then this can hold green.
+        if (!request.ready && checkStartedAtMs == null) return false
+        val confirmed = repository.lastConfirmed() ?: return false
         return NetworkRowLiveliness.holdLastGood(confirmed.atMillis, checkStartedAtMs, now())
     }
 
@@ -258,10 +287,14 @@ class ExplorerProbeCoordinator(
             ExplorerProbeMemory.Plan.USE_FRESH,
             ExplorerProbeMemory.Plan.REPROBE_KEEPING_LAST -> {
                 outcome = decision.outcome
-                checkStartedAtMs = null
+                clearCheckClockIfIdle()
             }
             ExplorerProbeMemory.Plan.PROBE_UNKNOWN -> markChecking()
         }
+    }
+
+    private fun clearCheckClockIfIdle() {
+        if (inFlight == null) checkStartedAtMs = null
     }
 
     private fun markChecking(resetClock: Boolean = false) {

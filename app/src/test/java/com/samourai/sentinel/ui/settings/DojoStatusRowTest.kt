@@ -3,6 +3,7 @@ package com.samourai.sentinel.ui.settings
 import com.samourai.sentinel.core.DojoContact
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -114,5 +115,107 @@ class DojoStatusRowTest {
         assertEquals(NetworkRowLiveliness.NOT_CHECKED, DojoStatusRow.NOT_CHECKED)
         assertEquals(NetworkRowLiveliness.CHECKING, DojoStatusRow.CHECKING)
         assertEquals(NetworkRowLiveliness.COULD_NOT_CONFIRM, DojoStatusRow.COULD_NOT_CONFIRM)
+    }
+
+
+    @Test
+    fun anOnNotReadyGapHoldsLastGreenOnlyForSixtySeconds() {
+        val reachable = DojoContact.Reachable(now - grace * 5)
+        val started = DojoStatusRow.nextCheckingSince(
+            current = null,
+            now = now,
+            checking = false,
+            retrying = false,
+            torReady = false,
+            torDown = false,
+            torBootstrapping = false,
+        )
+        assertEquals(now, started)
+        val held = DojoStatusRow.present(
+            reachable, now, torReady = false, checking = false, torDown = false,
+            checkingSinceMillis = started,
+        )
+        assertEquals(DojoStatusRow.CONNECTED, held.text)
+        assertEquals(DojoRowTone.GREEN, held.tone)
+        assertFalse(held.showRetry)
+
+        val later = DojoStatusRow.nextCheckingSince(
+            current = started,
+            now = now + 30_000,
+            checking = false,
+            retrying = false,
+            torReady = false,
+            torDown = false,
+            torBootstrapping = false,
+        )
+        assertEquals(started, later)
+
+        val lapsed = DojoStatusRow.present(
+            reachable, now + grace + 1, torReady = false, checking = false, torDown = false,
+            checkingSinceMillis = started,
+        )
+        assertEquals(DojoStatusRow.COULD_NOT_CONFIRM, lapsed.text)
+        assertEquals(DojoRowTone.AMBER, lapsed.tone)
+        assertTrue(lapsed.showRetry)
+    }
+
+    @Test
+    fun aNullClockInANotReadyGapDoesNotHoldLastGreen() {
+        val reachable = DojoContact.Reachable(now - grace * 5)
+        val row = DojoStatusRow.present(
+            reachable, now, torReady = false, checking = false, torDown = false,
+            checkingSinceMillis = null,
+        )
+        assertEquals(DojoStatusRow.NOT_CHECKED, row.text)
+        assertEquals(DojoRowTone.QUIET, row.tone)
+        assertFalse(row.showRetry)
+    }
+
+    @Test
+    fun startingAndBootstrapNeverKeepLastGreenAndClearTheGapClock() {
+        val reachable = DojoContact.Reachable(now - 1_000)
+        val starting = DojoStatusRow.present(
+            reachable, now, torReady = false, checking = false, torDown = false,
+            checkingSinceMillis = now, torBootstrapping = true,
+        )
+        assertEquals(DojoStatusRow.NOT_CHECKED, starting.text)
+        assertEquals(DojoRowTone.QUIET, starting.tone)
+        assertFalse(starting.showRetry)
+        assertNull(
+            DojoStatusRow.nextCheckingSince(
+                current = now,
+                now = now + 1_000,
+                checking = false,
+                retrying = false,
+                torReady = false,
+                torDown = false,
+                torBootstrapping = true,
+            ),
+        )
+    }
+
+    @Test
+    fun idleAndReadyClearsTheClockAndStillKeepsLastGood() {
+        assertNull(
+            DojoStatusRow.nextCheckingSince(
+                current = now,
+                now = now + 1_000,
+                checking = false,
+                retrying = false,
+                torReady = true,
+                torDown = false,
+                torBootstrapping = false,
+            ),
+        )
+        val idle = DojoStatusRow.present(
+            DojoContact.Reachable(now - grace * 5),
+            now,
+            torReady = true,
+            checking = false,
+            checkingSinceMillis = null,
+        )
+        assertEquals(DojoStatusRow.CONNECTED, idle.text)
+        assertEquals(DojoRowTone.GREEN, idle.tone)
+        assertFalse(idle.showRetry)
     }
 }
