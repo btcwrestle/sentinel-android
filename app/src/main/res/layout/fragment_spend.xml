@@ -168,20 +168,22 @@
             android:background="@color/grey_homeActivity"
             android:orientation="vertical">
 
-            <!-- #685: the compose progress pair, moved from the compose
-                 card to above the Compose button - the backup import
-                 screen's importTorProgressBar shape. The window covers
-                 the post-tap work too (makeTx, the diagram build, the
-                 QR frames), so a many-input compose reads as work in
-                 progress, not a hung button. #706: the note is
-                 match_parent - at 0dp in this vertical strip it was
-                 zero wide and never showed. -->
+            <!-- #685/#706: the compose progress pair, above the Compose
+                 button, in the backup import screen's shape
+                 (importTorProgressBar + its 12sp grey line): indeterminate
+                 LinearProgressIndicator, v3_accent on md_grey_400, 4dp
+                 track, the button's own width (fab_margin sides), the
+                 line centred under it. It shows while selection
+                 validation runs and from the Compose tap until the review
+                 opens (makeTx, the diagram build, the QR frames). The
+                 strip sits outside the scrolling compose card, so it is
+                 never below the fold. -->
             <com.google.android.material.progressindicator.LinearProgressIndicator
                 android:id="@+id/computingBar"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="32dp"
-                android:layout_marginEnd="32dp"
+                android:layout_marginStart="@dimen/fab_margin"
+                android:layout_marginEnd="@dimen/fab_margin"
                 android:layout_marginTop="8dp"
                 android:indeterminate="true"
                 android:visibility="gone"
@@ -189,14 +191,15 @@
                 app:trackColor="@color/md_grey_400"
                 app:trackThickness="4dp" />
 
+            <!-- #706: match_parent - at 0dp in this vertical strip the
+                 line was zero wide and never showed. -->
             <TextView
                 android:id="@+id/computingNote"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="16dp"
+                android:layout_marginStart="@dimen/fab_margin"
                 android:layout_marginTop="4dp"
-                android:layout_marginEnd="16dp"
-                android:layout_marginBottom="4dp"
+                android:layout_marginEnd="@dimen/fab_margin"
                 android:gravity="center"
                 android:text="@string/send_computing"
                 android:textColor="@color/md_grey_400"

@@ -361,9 +361,12 @@ class SendFragment : Fragment() {
         // show while selection validation runs OR the Compose-tap work
         // does, so the button's wait reads as work in progress, not as
         // a dead button.
+        // #706: a validation verdict posted just before the tap can land
+        // after it and clear the flag - a pending review keeps the pair up.
         viewModel.composing.observe(viewLifecycleOwner) { computing ->
-            fragmentSpendBinding.computingBar.visibility = if (computing) View.VISIBLE else View.GONE
-            fragmentSpendBinding.computingNote.visibility = if (computing) View.VISIBLE else View.GONE
+            val show = computing || reviewPending
+            fragmentSpendBinding.computingBar.visibility = if (show) View.VISIBLE else View.GONE
+            fragmentSpendBinding.computingNote.visibility = if (show) View.VISIBLE else View.GONE
         }
 
         // #294: say why the button is disabled, on the field responsible.
