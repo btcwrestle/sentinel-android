@@ -168,6 +168,24 @@ class SpendAllComposeTest {
     }
 
     @Test
+    fun spendAllRefusesANonZeroRemainderInEitherDirection() {
+        // #635: the exact-zero invariant. A remainder that drifts up (a
+        // stray change) or down (a short pay) is refused, never composed.
+        val coins = listOf(wallet.funded(3_000_000L, 0), wallet.funded(2_000_000L, 1))
+        for (drift in longArrayOf(1L, -1L, 700L, -700L)) {
+            val composer = composer().apply { remainderDriftForTest = drift }
+            val failed = composeFailure(coins, 1L, spendAll = true, composer = composer)
+            assertTrue("drift $drift: $failed", failed is TransactionComposer.ComposeException)
+            assertTrue(
+                "drift $drift: ${failed.message}",
+                failed.message!!.startsWith("Spend-all remainder is not zero")
+            )
+        }
+        // The same compose with no drift lands.
+        assertEquals(1, compose(coins, 1L, spendAll = true).outputs.size)
+    }
+
+    @Test
     fun spendAllOfCoinsThatCannotPayTheFeeIsRefused() {
         val coins = listOf(wallet.funded(600L, 0))
         val failed = composeFailure(coins, 600L, spendAll = true)
@@ -194,6 +212,25 @@ class SpendAllComposeTest {
         assertTrue(!vm.isSpendAll())
         assertEquals(null, vm.spendAllSentSats.value)
         assertEquals(true, vm.validSpend.value)
+    }
+
+    @Test
+    fun awkwardBalancesRoundTripAndTapMaxComposes() {
+        // The amounts whose BTC double (sats / 1e8, then * 1e8) lands one
+        // sat short: 0.29, 0.57, 0.58 and 8,000,028 sats. The text parses
+        // to the exact sats, and tapping the total composes a max send
+        // instead of failing on dust.
+        for (sats in longArrayOf(29_000_000L, 57_000_000L, 58_000_000L, 8_000_028L)) {
+            assertEquals(sats, SatsAmount.parseBtc(SatsAmount.formatBtc(sats)))
+            val vm = viewModel(listOf(wallet.funded(sats, 0)))
+            vm.setSpendAll(sats)
+            vm.settle()
+            assertTrue("spend-all of $sats", vm.isSpendAll())
+            assertEquals("valid for $sats", true, vm.validSpend.value)
+            assertEquals(SendViewModel.SpendBlocker.NONE, vm.spendBlocker.value)
+            val sent = vm.spendAllSentSats.value!!
+            assertTrue("sent $sats -> $sent", sent in (sats - 20_000L) until sats)
+        }
     }
 
     @Test
