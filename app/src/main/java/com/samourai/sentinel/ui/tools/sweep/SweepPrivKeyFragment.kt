@@ -57,6 +57,7 @@ import com.samourai.sentinel.ui.fragments.AddNewPubKeyBottomSheet
 import com.samourai.sentinel.ui.utils.AndroidUtil
 import com.samourai.sentinel.ui.utils.RecyclerViewItemDividerDecorator
 import com.samourai.sentinel.ui.utils.shouldAdmitScan
+import com.samourai.sentinel.ui.utils.ZebraStripedAddress
 import com.samourai.sentinel.ui.views.GenericBottomSheet
 import com.samourai.sentinel.ui.views.SuccessfulBottomSheet
 import com.samourai.sentinel.util.ImportLimits
@@ -946,9 +947,19 @@ class PreviewBottomSheet : GenericBottomSheet() {
         val collection = selectedCollection ?: return
         val utxos = utxoList
         if (utxos.isEmpty()) return
-        binding.receiveAddress.text = getAddress(pub)
+        // #713 leg-7: both raw addresses on the sweep preview stripe -
+        // the swept-from and the swept-to are the two strings a
+        // paper-key owner verifies by eye. The key-entry field stays
+        // plain: that is transient input validated by PrivKeyReader,
+        // never a compare-by-eye rendering. The collection/pubkey line
+        // stays plain too (labels, not an address).
+        binding.receiveAddress.text = ZebraStripedAddress.stripe(
+            requireContext(), getAddress(pub)
+        )
         binding.collectionAndPubkey.text = "${collection.collectionLabel}, ${pub.label}"
-        binding.fromAddress.text = utxos[0].addr
+        binding.fromAddress.text = ZebraStripedAddress.stripe(
+            requireContext(), utxos[0].addr
+        )
         binding.amount.text = "${MonetaryUtil.getInstance().getBTCDecimalFormat(UnspentOutput.sumValue(utxos))} BTC"
     }
 

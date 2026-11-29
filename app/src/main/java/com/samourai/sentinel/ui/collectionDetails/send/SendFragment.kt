@@ -128,6 +128,10 @@ class SendFragment : Fragment() {
     // (external) destination.
     private var applyingOwnDestination = false
 
+    // #713 leg-7: while true, the zebra re-stripe is replaying the To
+    // field's own text - neither text watcher may react to it.
+    private var stripingToField = false
+
     private val HARDENED = 2147483648
     private val PREMIX_ACC = 2147483645L
 
@@ -868,6 +872,10 @@ class SendFragment : Fragment() {
         fragmentSpendBinding.fiatEditText.addTextChangedListener { onFiatValueChange(it.toString()) }
         fragmentSpendBinding.btcEditText.addTextChangedListener { onBtcValueChanged(it.toString()) }
         fragmentSpendBinding.btcAddress.addTextChangedListener {
+            // #713 leg-7: the zebra re-stripe replays the field's own
+            // text as a second change - neither watcher may react to
+            // it: no label drop, no re-filing, no toast.
+            if (stripingToField) return@addTextChangedListener
             // #644: any change to the To field drops the label with
             // it - a label never survives onto a different address.
             // Runs before the replay guard so a programmatic
@@ -886,6 +894,39 @@ class SendFragment : Fragment() {
             } else {
                 viewModel.setDestinationAddress("")
             }
+        }
+
+        // #713 leg-7: the To field itself stripes - the address about
+        // to be paid is the one string in the wallet worth reading
+        // chunk by chunk. This second watcher re-stripes after the
+        // filing watcher above; both share the stripingToField guard,
+        // so the re-stripe's own change replays through both as a
+        // no-op. The filing watcher keeps running first: an invalid
+        // or partial address never stripes, and its error handling
+        // still speaks. The cursor keeps its offset across the
+        // re-stripe, so mid-edit keystrokes never jump. The spans only
+        // recolor - validation, compose and share all keep reading
+        // the plain string.
+        fragmentSpendBinding.btcAddress.addTextChangedListener {
+            if (stripingToField) return@addTextChangedListener
+            val current = it?.toString().orEmpty()
+            if (current.isEmpty() ||
+                !FormatsUtil.isValidBitcoinAddress(current)
+            ) {
+                return@addTextChangedListener
+            }
+            val host = context ?: return@addTextChangedListener
+            val cursor = fragmentSpendBinding.btcAddress.selectionStart
+            stripingToField = true
+            fragmentSpendBinding.btcAddress.setText(
+                ZebraStripedAddress.stripe(host, current)
+            )
+            if (cursor >= 0) {
+                fragmentSpendBinding.btcAddress.setSelection(
+                    cursor.coerceAtMost(current.length)
+                )
+            }
+            stripingToField = false
         }
     }
 

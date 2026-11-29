@@ -17,6 +17,7 @@ import com.samourai.sentinel.data.whirlpool.CoinLabel
 import com.samourai.sentinel.ui.collectionDetails.transactions.LabelEdit
 import com.samourai.sentinel.databinding.ActivityUtxoDetailsBinding
 import com.samourai.sentinel.ui.SentinelActivity
+import com.samourai.sentinel.ui.utils.ZebraStripedAddress
 import com.samourai.sentinel.ui.webview.ExplorerBinding
 import com.samourai.sentinel.ui.webview.ExplorerOpener
 import com.samourai.sentinel.util.UtxoMetaUtil
@@ -94,7 +95,15 @@ class UtxoDetailsActivity : SentinelActivity() {
             address = it[0].addr
             coinPubKey = it[0].pubKey
             amountTextView.text = (df.format(it[0].value?.div(1e8))).toString() + " BTC"
-            addressTextView.text = it[0].addr
+            // #713 leg-7: the detail address stripes like the list
+            // row it came from. The copy dialog reads `address` (the
+            // plain var) - the spans only recolor, never rewrite.
+            // Utxo.addr is String? - the stripe wants a plain String.
+            // Empty on null: the old bare assign cleared the line, and
+            // stripe() returns an empty string unchanged, so parity holds.
+            addressTextView.text = ZebraStripedAddress.stripe(
+                this@UtxoDetailsActivity, it[0].addr ?: ""
+            )
             if (watchesCoinLabel) renderCoinLabel()
         }
         hashTextView.setText(idx)
