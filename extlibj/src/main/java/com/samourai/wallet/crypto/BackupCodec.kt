@@ -149,7 +149,15 @@ object BackupCodec {
         }
     }
 
-    fun decryptEnvelope(envelope: String, password: String): String {
+    data class DecryptedEnvelope(
+        val plaintext: String,
+        val authenticated: Boolean,
+    )
+
+    fun decryptEnvelope(envelope: String, password: String): String =
+        decryptEnvelopeDetailed(envelope, password).plaintext
+
+    fun decryptEnvelopeDetailed(envelope: String, password: String): DecryptedEnvelope {
         val json = try {
             JSONObject(envelope)
         } catch (e: Exception) {
@@ -160,9 +168,12 @@ object BackupCodec {
             throw BackupDecryptException("Password is empty")
         }
         if (json.optInt("format", 0) == FORMAT_AES_GCM) {
-            return decryptCurrent(json, password)
+            return DecryptedEnvelope(decryptCurrent(json, password), authenticated = true)
         }
-        return decryptLegacy(json.getString("payload"), json.getInt("version"), password)
+        return DecryptedEnvelope(
+            decryptLegacy(json.getString("payload"), json.getInt("version"), password),
+            authenticated = false,
+        )
     }
 
     private fun decryptCurrent(json: JSONObject, password: String): String {

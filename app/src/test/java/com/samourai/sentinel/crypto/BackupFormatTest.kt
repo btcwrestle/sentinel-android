@@ -244,7 +244,8 @@ class BackupFormatTest {
         try {
             ExportImportUtil().decryptSentinel(cbcEnv, PASSWORD)
             fail("truncated legacy inner JSON imported")
-        } catch (_: BackupCorruptException) {
+        } catch (e: BackupDecryptException) {
+            assertFalse(e is BackupCorruptException)
         }
     }
 
