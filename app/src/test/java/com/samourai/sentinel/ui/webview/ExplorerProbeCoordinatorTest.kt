@@ -55,7 +55,8 @@ class ExplorerProbeCoordinatorTest {
             val health = coord.health(request)
             assertEquals(ExplorerHealth.UNCONFIRMED, health.health)
             assertFalse(explorerOperatorVisible(health.health, "SG Directory Dojo"))
-            assertEquals("Tap to retry", explorerDetailText(health.health, "SG Directory Dojo"))
+            assertFalse(coord.showRetry(request))
+            assertNull(explorerDetailText(health.health, "SG Directory Dojo", showRetry = false))
             val kept = lines.map { it.substringAfter(" ") }.filter {
                 releaseKeepsExplorerProbe(android.util.Log.INFO, ExplorerProbeLog.TAG, it, null)
             }
@@ -135,9 +136,19 @@ class ExplorerProbeCoordinatorTest {
             coord.refresh(request)
             runCurrent()
             assertEquals(1, calls.size)
+            // Within the grace window the "Tap to retry" control is hidden,
+            // so a tap does not start another probe.
             coord.retry(request)
             runCurrent()
-            assertEquals(2, calls.size)
+            assertEquals(1, calls.size)
+            release.complete(ProbeResult.Unreachable)
+            runCurrent()
+            assertEquals(ExplorerHealth.UNREACHABLE, coord.health(request).health)
+            val afterFailure = calls.size
+            release = CompletableDeferred()
+            coord.retry(request)
+            runCurrent()
+            assertEquals(afterFailure + 1, calls.size)
             release.complete(ProbeResult.Reachable)
             runCurrent()
             val afterGreen = calls.size
@@ -236,7 +247,8 @@ class ExplorerProbeCoordinatorTest {
         assertEquals(ExplorerProbeOutcome.UNREACHABLE, coord.outcome)
         assertEquals(ExplorerHealth.UNREACHABLE, coord.health(request).health)
         assertFalse(explorerOperatorVisible(coord.health(request).health, "SG Directory Dojo"))
-        assertEquals("Tap to retry", explorerDetailText(coord.health(request).health, "SG Directory Dojo"))
+        assertTrue(coord.showRetry(request))
+        assertEquals("Tap to retry", explorerDetailText(coord.health(request).health, "SG Directory Dojo", showRetry = true))
         coord.retry(request)
         runCurrent()
         assertEquals(2, calls)
@@ -251,7 +263,8 @@ class ExplorerProbeCoordinatorTest {
         val timeout = finished { _, _ -> ProbeResult.unconfirmed("SocketTimeoutException") }
         assertEquals(ExplorerProbeOutcome.UNCONFIRMED, timeout.outcome)
         assertEquals(ExplorerHealth.UNCONFIRMED, timeout.health(ready("127.0.0.1:9050", 1)).health)
-        assertEquals("Tap to retry", explorerDetailText(ExplorerHealth.UNCONFIRMED, "SG Directory Dojo"))
+        assertEquals("Tap to retry", explorerDetailText(ExplorerHealth.UNCONFIRMED, "SG Directory Dojo", showRetry = true))
+        assertNull(explorerDetailText(ExplorerHealth.UNCONFIRMED, "SG Directory Dojo", showRetry = false))
 
         val refused = finished { _, _ -> ProbeResult.unreachable("ConnectException") }
         assertEquals(ExplorerProbeOutcome.UNREACHABLE, refused.outcome)
@@ -487,14 +500,22 @@ class ExplorerProbeCoordinatorTest {
             endpoint,
         )
         var greenCalls = 0
+        val greenGate = CompletableDeferred<ProbeResult>()
         val green = coordinator(repo, now = { now }) { _, _ ->
             greenCalls += 1
-            ProbeResult.Unreachable
+            greenGate.await()
         }
-        green.refresh(request)
-        runCurrent()
-        assertEquals(0, greenCalls)
-        assertEquals(ExplorerProbeOutcome.REACHABLE, green.outcome)
+        try {
+            green.refresh(request)
+            runCurrent()
+            assertEquals(1, greenCalls)
+            assertEquals(ExplorerProbeOutcome.REACHABLE, green.outcome)
+            assertEquals(ExplorerHealth.BOUND, green.health(request).health)
+        } finally {
+            greenGate.complete(ProbeResult.Reachable)
+            green.cancel()
+            advanceUntilIdle()
+        }
     }
 
     @Test
@@ -530,8 +551,15 @@ class ExplorerProbeCoordinatorTest {
         assertTrue(activity.contains("ExplorerHealth.UNREACHABLE"))
         assertTrue(activity.contains("ExplorerHealth.UNCONFIRMED"))
         assertTrue(activity.contains("explorer_status_unconfirmed"))
-        assertTrue(activity.contains("explorer_status_tap_to_retry"))
+        val retry = source("java/com/samourai/sentinel/ui/settings/NetworkRowRetry.kt")
+        assertTrue(retry.contains("explorer_status_tap_to_retry"))
+        assertTrue(activity.contains("NetworkRowRetry.bind"))
         assertTrue(activity.contains("explorer_status_checking_elapsed"))
+        val torTap = activity.substringAfter("fun onTorRowTapped()")
+            .substringBefore("fun torBootstrapStage")
+        assertTrue(torTap.contains("SentinelTorManager.start()"))
+        assertFalse(torTap.contains("newIdentity"))
+        assertFalse(torTap.contains("SentinelTorManager.stop()"))
         assertTrue(activity.contains("explorer_row_retry_description"))
         assertTrue(activity.contains("explorerRowRetryable"))
         assertTrue(activity.contains("delay(1_000)"))
@@ -568,34 +596,50 @@ class ExplorerProbeCoordinatorTest {
         repo.rememberProbe("PAIRED:$base", ExplorerProbeOutcome.REACHABLE, fixed, 5, endpoint)
         var calls = 0
         val same = ready(endpoint = endpoint, generation = 5)
+        val firstGate = CompletableDeferred<ProbeResult>()
         val first = coordinator(repo, now = { fixed }) { _, _ ->
             calls += 1
-            ProbeResult.Unreachable
+            firstGate.await()
         }
         first.refresh(same)
         runCurrent()
-        assertEquals(0, calls)
+        assertEquals(1, calls)
         assertEquals(ExplorerProbeOutcome.REACHABLE, first.outcome)
         assertEquals(ExplorerHealth.BOUND, first.health(same).health)
         assertTrue(explorerOperatorVisible(first.health(same).health, "SG Directory Dojo"))
+        firstGate.complete(ProbeResult.Reachable)
+        runCurrent()
+        first.cancel()
 
+        val reopenGate = CompletableDeferred<ProbeResult>()
         val reopened = coordinator(repo, now = { fixed }) { _, _ ->
             calls += 1
-            ProbeResult.Unreachable
+            reopenGate.await()
         }
         reopened.refresh(same)
         runCurrent()
-        assertEquals(0, calls)
+        assertEquals(2, calls)
         assertEquals(ExplorerHealth.BOUND, reopened.health(same).health)
+        reopenGate.complete(ProbeResult.Reachable)
+        runCurrent()
 
         val moved = ready(endpoint = "127.0.0.1:9051", generation = 6)
-        reopened.refresh(moved)
+        val movedGate = CompletableDeferred<ProbeResult>()
+        // The in-flight check was already completed; a new session starts a
+        // new probe and must not keep the previous session's green.
+        var movedCalls = 0
+        val next = coordinator(repo, now = { fixed }) { _, _ ->
+            movedCalls += 1
+            ProbeResult.Unreachable
+        }
+        next.refresh(moved)
         runCurrent()
-        assertEquals(1, calls)
-        assertEquals(ExplorerProbeOutcome.UNREACHABLE, reopened.outcome)
+        assertEquals(1, movedCalls)
+        assertEquals(ExplorerProbeOutcome.UNREACHABLE, next.outcome)
         assertEquals(6, repo.rememberedProbe()?.socksGeneration)
         assertEquals("127.0.0.1:9051", repo.rememberedProbe()?.socksEndpoint)
-        assertFalse(explorerOperatorVisible(reopened.health(moved).health, "SG Directory Dojo"))
+        assertFalse(explorerOperatorVisible(next.health(moved).health, "SG Directory Dojo"))
+        reopened.cancel()
     }
 
     private fun TestScope.coordinator(

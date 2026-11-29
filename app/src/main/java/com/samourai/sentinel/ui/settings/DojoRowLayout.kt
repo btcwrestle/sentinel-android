@@ -33,14 +33,24 @@ internal object DojoRowLayout {
             Handler(Looper.getMainLooper()).post { placeStatus(row, wide, strict) }
             return
         }
-        val status = row.findViewById<View>(R.id.network_dojo_status) ?: return
         val target = row.findViewById<ViewGroup>(
             if (wide) R.id.network_dojo_column else R.id.network_dojo_title_block
         ) ?: return
-        if (status.parent === target) return
-        (status.parent as? ViewGroup)?.removeView(status)
-        // Both parents are vertical LinearLayouts, so the status keeps its
-        // own LayoutParams (match_parent width, 4dp end margin).
-        target.addView(status)
+        // Status, checking cue, and "Tap to retry" travel together so the
+        // cue and retry line stay under the status in both placements.
+        val moving = listOf(
+            row.findViewById<View>(R.id.network_dojo_status),
+            row.findViewById<View>(R.id.network_dojo_checking),
+            row.findViewById<View>(R.id.network_dojo_detail),
+        )
+        if (moving[0] == null) return
+        if (moving.all { it == null || it.parent === target }) return
+        moving.forEach { view ->
+            if (view == null) return@forEach
+            (view.parent as? ViewGroup)?.removeView(view)
+            // Both parents are vertical LinearLayouts, so each view keeps
+            // its own LayoutParams.
+            target.addView(view)
+        }
     }
 }
