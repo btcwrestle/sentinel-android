@@ -6,6 +6,7 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
+import androidx.core.content.ContextCompat
 import kotlin.math.pow
 
 /**
@@ -50,8 +51,8 @@ object ZebraStripedAddress {
         if (address.isEmpty()) return address
         val text = SpannableStringBuilder(address)
         if (address.length <= CHUNK) return text
-        val normal = themeColor(context, android.R.attr.textColorPrimary)
-        val background = themeColor(context, android.R.attr.colorBackground)
+        val normal = themeTextColor(context)
+        val background = themeBackgroundColor(context)
         val alternate = alternateColor(normal, background)
         var odd = true
         var start = CHUNK
@@ -115,9 +116,43 @@ object ZebraStripedAddress {
             0.0722 * channel(Color.blue(color))
     }
 
-    private fun themeColor(context: Context, attr: Int): Int {
+    /**
+     * One theme colour, dereferenced. An attribute can resolve to a
+     * resource reference rather than a raw colour, and
+     * resolveAttribute then leaves typed.data holding the resource
+     * *id* - a resource id read as ARGB paints a translucent dark
+     * navy. #713 device QA leg 6 caught exactly that: this theme
+     * never overrides textColorPrimary, so the old call tinted the
+     * alternate chunks with a resource id and the stripe read
+     * navy-on-dark, far below the 3:1 clamp it owed. References
+     * dereference here instead: a ColorStateList yields its
+     * default colour.
+     */
+    private fun themeColor(context: Context, attr: Int): Int? {
         val typed = TypedValue()
-        context.theme.resolveAttribute(attr, typed, true)
+        if (!context.theme.resolveAttribute(attr, typed, true)) return null
+        if (typed.resourceId != 0) {
+            return try {
+                ContextCompat.getColorStateList(context, typed.resourceId)
+                    ?.defaultColor
+            } catch (ignored: Exception) {
+                null
+            }
+        }
         return typed.data
     }
+
+    /**
+     * The theme's own text colour - the colour the surrounding text
+     * actually paints. android:textColor first (AppThemeV3 sets it
+     * to v3_textColor), the dereferenced textColorPrimary as the
+     * fallback, white as the last resort.
+     */
+    private fun themeTextColor(context: Context): Int =
+        themeColor(context, android.R.attr.textColor)
+            ?: themeColor(context, android.R.attr.textColorPrimary)
+            ?: Color.WHITE
+
+    private fun themeBackgroundColor(context: Context): Int =
+        themeColor(context, android.R.attr.colorBackground) ?: Color.BLACK
 }
