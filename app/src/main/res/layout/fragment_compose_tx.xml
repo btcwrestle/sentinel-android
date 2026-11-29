@@ -70,41 +70,8 @@
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toBottomOf="@+id/textView12" />
 
-        <TextView
-            android:id="@+id/unsyncedXpubNote"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="16dp"
-            android:layout_marginTop="8dp"
-            android:layout_marginEnd="16dp"
-            android:gravity="center"
-            android:textColor="@color/warning_yellow"
-            android:textSize="12sp"
-            android:visibility="gone"
-            app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toBottomOf="@+id/totalBTC" />
-
-        <!-- #702/#685: neutral note while a sync round has input
-             selection quieted; gone once the round lands the honest
-             verdict. The compose progress pair moved to the bottom
-             strip, above the Compose button (fragment_spend.xml),
-             and its window now covers the post-tap work too;
-             roundNote re-chains to unsyncedXpubNote. -->
-        <TextView
-            android:id="@+id/roundNote"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="16dp"
-            android:layout_marginTop="8dp"
-            android:layout_marginEnd="16dp"
-            android:gravity="center"
-            android:textColor="@color/white"
-            android:textSize="12sp"
-            android:visibility="gone"
-            app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toBottomOf="@+id/unsyncedXpubNote" />
+        <!-- #706: the unsynced-xpub and sync-round notes moved to the
+             advisory container under the amount rows (fragment_spend.xml). -->
 
         <!-- #190: coin control - which inputs this spend uses (auto vs pinned). -->
         <LinearLayout
@@ -118,7 +85,7 @@
             android:orientation="horizontal"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toBottomOf="@+id/roundNote">
+            app:layout_constraintTop_toBottomOf="@+id/totalBTC">
 
             <LinearLayout
                 android:layout_width="0dp"

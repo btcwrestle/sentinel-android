@@ -377,14 +377,14 @@ class SendFragment : Fragment() {
         // #294: say why the button is disabled, on the field responsible.
         viewModel.spendBlocker.observe(viewLifecycleOwner) { showSpendBlocker(it) }
         viewModel.unsyncedXpubNote.observe(viewLifecycleOwner) { note ->
-            val label = fragmentSpendBinding.fragmentComposeTx.unsyncedXpubNote
+            val label = fragmentSpendBinding.unsyncedXpubNote
             label.text = note.orEmpty()
             label.visibility = if (note.isNullOrEmpty()) View.GONE else View.VISIBLE
         }
         // #702: the neutral round note - up while a sync round has the
         // verdict quieted, gone the moment an honest verdict lands.
         viewModel.roundNotice.observe(viewLifecycleOwner) { resId ->
-            val note = fragmentSpendBinding.fragmentComposeTx.roundNote
+            val note = fragmentSpendBinding.roundNote
             note.text = resId?.let { getString(it) }.orEmpty()
             note.visibility = if (resId == null) View.GONE else View.VISIBLE
         }
@@ -794,8 +794,16 @@ class SendFragment : Fragment() {
                 getString(R.string.send_error_selection_missing)
             else -> null
         }
-        fragmentSpendBinding.toEditText.error = addressError
-        fragmentSpendBinding.btcEditTextLayout.error = amountError
+        // #706/#673: both lines go to the advisory container under the
+        // amount rows, never into a field's own error slot - that grew
+        // the BTC box and pushed the amount rows out of line.
+        setAdvisory(fragmentSpendBinding.addressAdvisory, addressError)
+        setAdvisory(fragmentSpendBinding.amountAdvisory, amountError)
+    }
+
+    private fun setAdvisory(line: TextView, text: String?) {
+        line.text = text.orEmpty()
+        line.visibility = if (text.isNullOrEmpty()) View.GONE else View.VISIBLE
     }
 
     /**
