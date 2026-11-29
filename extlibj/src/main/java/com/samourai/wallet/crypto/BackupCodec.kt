@@ -255,9 +255,9 @@ object BackupCodec {
     private fun decodeStrictBase64(value: String): ByteArray {
         val cleaned = buildString(value.length) {
             for (ch in value) {
-                if (ch != '\r' && ch != '\n') append(ch)
+                if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') append(ch)
             }
-        }.trim()
+        }
         if (cleaned.isEmpty() || cleaned.length % 4 != 0) {
             throw BackupCorruptException("Invalid payload encoding")
         }
