@@ -16,6 +16,7 @@ import com.samourai.sentinel.send.SuggestedFee
 import com.samourai.sentinel.ui.dojo.DojoUtility
 import com.samourai.sentinel.ui.utils.PrefsUtil
 import com.samourai.wallet.segwit.SegwitAddress
+import com.samourai.wallet.segwit.bech32.Bech32Segwit
 import com.samourai.wallet.segwit.bech32.Bech32UtilGeneric
 import com.samourai.wallet.util.XPUB
 import kotlinx.coroutines.async
@@ -199,6 +200,48 @@ class ExplicitSelectionComposeTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun aDestinationThatPaysTheChangeScriptIsRefusedWhateverItsSpelling() {
+        // #635: the rule is about the output script, not the string. The
+        // same bech32 address in capitals pays the same script.
+        for (inputAmount in longArrayOf(50_000L, 1_000_000L)) {
+            val composer = composer()
+            runBlocking {
+                withTimeout(20_000) {
+                    val fee = async { composer.getMinerFee().receive() }
+                    try {
+                        composer.compose(
+                            inputUtxos = arrayListOf(wallet.funded(1_000_000L, 0).utxo),
+                            inputAddress = wallet.changeAddress().uppercase(),
+                            inputFee = 1000L,
+                            inputAmountSats = inputAmount
+                        )
+                        fail("a destination with the change script must be refused")
+                    } catch (expected: TransactionComposer.ComposeException) {
+                        assertEquals("Change address is the destination", expected.message)
+                    } finally {
+                        fee.cancel()
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun sameOutputScriptComparesScriptsNotStrings() {
+        val change = wallet.changeAddress()
+        assertTrue(TransactionComposer.sameOutputScript(change, change))
+        assertTrue(TransactionComposer.sameOutputScript(change, change.uppercase()))
+        // Two different scripts whose strings share a long prefix: the
+        // programs differ only in the last byte, so the first 12 chars match.
+        val hrp = change.take(2)
+        val a = Bech32Segwit.encode(hrp, 0.toByte(), ByteArray(20) { 1 })
+        val b = Bech32Segwit.encode(hrp, 0.toByte(), ByteArray(20) { if (it == 19) 2 else 1 })
+        assertEquals(a.take(12), b.take(12))
+        assertFalse(TransactionComposer.sameOutputScript(a, b))
+        assertFalse(TransactionComposer.sameOutputScript(change, wallet.externalAddress))
     }
 
     @Test

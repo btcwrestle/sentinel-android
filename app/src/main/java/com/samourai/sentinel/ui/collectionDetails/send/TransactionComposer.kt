@@ -22,6 +22,7 @@ import com.samourai.wallet.send.MyTransactionOutPoint
 import com.samourai.wallet.send.UTXO
 import com.samourai.wallet.util.FormatsUtilGeneric
 import com.samourai.wallet.util.XPUB
+import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
@@ -329,7 +330,8 @@ class TransactionComposer {
                 // otherwise surface as dust or a stray change output in a
                 // PSBT whose numbers no longer match what was reviewed.
                 val spendAllRemainder =
-                    totalValueSelected - (amount.toLong() + fee.toLong())
+                    totalValueSelected - (amount.toLong() + fee.toLong()) +
+                        remainderDriftForTest
                 if (spendAllRemainder != 0L) {
                     throw ComposeException(
                         "Spend-all remainder is not zero ($spendAllRemainder)"
@@ -368,7 +370,7 @@ class TransactionComposer {
             // including a spend-all whose zero-value entry would be
             // stripped a few lines down - so the rule never depends on
             // downstream cleanup staying correct.
-            if (changeAddress == address) {
+            if (sameOutputScript(changeAddress, address)) {
                 throw ComposeException("Change address is the destination")
             }
             receivers[changeAddress] = BigInteger.valueOf(change)
@@ -392,6 +394,9 @@ class TransactionComposer {
             val transaction = try {
                 SendFactory.getInstance()
                     .makeTransaction(accountIdx1.toInt(), outPoints, receivers)
+            } catch (e: CancellationException) {
+                // A cancelled compose is not an "Unable to create tx".
+                throw e
             } catch (e: Exception) {
                 throw ComposeException("Unable to create tx").apply { initCause(e) }
             }
@@ -776,19 +781,41 @@ class TransactionComposer {
      * Matching this against [org.bitcoinj.core.Transaction.getOutputs] is what
      * keeps the change derivation on the change output whatever the output order.
      */
-    private fun scriptForAddress(address: String): ByteArray {
-        val params = SentinelState.getNetworkParam()
-        return if (FormatsUtil.isValidBech32(address)) {
-            Bech32UtilGeneric.getInstance().computeScriptPubKey(address, params)
-        } else {
-            ScriptBuilder.createOutputScript(
-                Address.fromBase58(params, address)
-            ).program
-        }
-    }
+    private fun scriptForAddress(address: String): ByteArray = outputScriptFor(address)
+
+    /**
+     * Test seam, inert (0) in production: added to the spend-all
+     * remainder so a test can drive the refusal the invariant exists for.
+     */
+    @VisibleForTesting
+    internal var remainderDriftForTest: Long = 0L
 
     companion object {
         private const val TAG = "TransactionComposer"
+
+        /**
+         * The output script [address] pays on the wire. An address that
+         * does not decode throws (callers treat that as a refusal).
+         */
+        internal fun outputScriptFor(address: String): ByteArray {
+            val params = SentinelState.getNetworkParam()
+            return if (FormatsUtil.isValidBech32(address)) {
+                Bech32UtilGeneric.getInstance().computeScriptPubKey(address, params)
+            } else {
+                ScriptBuilder.createOutputScript(
+                    Address.fromBase58(params, address)
+                ).program
+            }
+        }
+
+        /**
+         * #635: two addresses are the same destination when they pay the
+         * same output script - whatever the casing or encoding of the
+         * string. Receivers are keyed by script, so this is the question
+         * that matters; a string compare answered a different one.
+         */
+        internal fun sameOutputScript(a: String, b: String): Boolean =
+            outputScriptFor(a).contentEquals(outputScriptFor(b))
 
         /** Prev txs kept per Send screen. A max send of more coins refetches the rest. */
         internal const val PREV_TX_CACHE_MAX = 500

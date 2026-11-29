@@ -28,6 +28,7 @@ import com.samourai.sentinel.util.FormatsUtil
 import com.samourai.sentinel.util.UtxoMetaUtil
 import com.samourai.sentinel.data.db.dao.TxDao
 import com.samourai.sentinel.data.repository.LabelRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import java.io.File
 import kotlinx.coroutines.Job
@@ -690,6 +691,10 @@ class SendViewModel : ViewModel() {
                     viewModelScope.launch(Dispatchers.Main) {
                         if (generation == spendGeneration) block(SpendBlocker.NO_DOJO)
                     }
+                } catch (e: CancellationException) {
+                    // A cancelled compose is superseded, not failed: no
+                    // blocker, no log. The newer compose owns the verdict.
+                    throw e
                 } catch (e: Exception) {
                     viewModelScope.launch(Dispatchers.Main) {
                         if (generation == spendGeneration) block(SpendBlocker.CANNOT_COMPOSE)
@@ -737,6 +742,7 @@ class SendViewModel : ViewModel() {
      * with [SatsAmount.parseBtc]; nothing here goes through a Double.
      */
     fun setAmountSats(sats: Long) {
+        invalidateReviewedSnapshot()
         enteredAmountSats = sats
         spendAll = false
         _spendAllSentSats.value = null
@@ -759,6 +765,7 @@ class SendViewModel : ViewModel() {
      * spend-all is later dropped by an account change.
      */
     fun setSpendAll(displayedSats: Long) {
+        invalidateReviewedSnapshot()
         enteredAmountSats = displayedSats
         spendAll = true
         _spendAllSentSats.value = null
@@ -841,6 +848,7 @@ class SendViewModel : ViewModel() {
     }
 
     fun setDestinationAddress(enteredAddress: String) {
+        invalidateReviewedSnapshot()
         this.address = enteredAddress
         // #635: a typed or pasted address is an external destination -
         // any pending own-collection walk is superseded.
@@ -883,6 +891,7 @@ class SendViewModel : ViewModel() {
         FeeUtil.getInstance().suggestedFee = suggestedFee
         selectedFee = fee.toLong()
         feeInvalid = false
+        invalidateReviewedSnapshot()
         prepareSpend()
     }
 
@@ -892,6 +901,7 @@ class SendViewModel : ViewModel() {
      */
     fun setFeeInvalid() {
         if (feeInvalid) return
+        invalidateReviewedSnapshot()
         feeInvalid = true
         prepareSpend()
     }
@@ -932,7 +942,9 @@ class SendViewModel : ViewModel() {
         val live = transactionComposer.getPSBT()
         val raw = try {
             live?.toBytes()
-        } catch (t: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Exception) {
             Timber.e(t, "PSBT bytes were not usable")
             null
         }
@@ -942,7 +954,9 @@ class SendViewModel : ViewModel() {
         }
         val parsed = try {
             PSBT.fromBytes(raw, params)
-        } catch (t: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Exception) {
             Timber.e(t, "PSBT bytes did not parse")
             snapshotError = PsbtSnapshotError.UNUSABLE
             return false
@@ -959,7 +973,9 @@ class SendViewModel : ViewModel() {
                 val outpoint = input.outpoint ?: return@map null
                 "${outpoint.hash}:${outpoint.index}"
             }.filterNotNull().toSet()
-        } catch (t: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Exception) {
             Timber.e(t, "PSBT inputs were not usable")
             snapshotError = PsbtSnapshotError.UNUSABLE
             return false
@@ -968,7 +984,7 @@ class SendViewModel : ViewModel() {
             snapshotError = PsbtSnapshotError.UNUSABLE
             return false
         }
-        reviewedPsbt = ReviewedPsbt(raw.copyOf(), outpoints)
+        reviewedPsbt = ReviewedPsbt(raw.copyOf(), outpoints, address)
         _psbt.value = Hex.toHexString(raw)
         return true
     }
@@ -999,7 +1015,9 @@ class SendViewModel : ViewModel() {
             return
         }
         val generation = ++diagramGeneration
-        val destination = address
+        // L3: the destination the snapshot was composed for, not the
+        // field's current text.
+        val destination = snapshot.destination
         val pool = lastRawUtxos.associate {
             "${it.txHash}:${it.txOutputN}" to (it.value ?: 0L)
         }
@@ -1018,17 +1036,18 @@ class SendViewModel : ViewModel() {
                 val outputs = tx.outputs.map { output ->
                     TxDiagramOutput(script = output.scriptBytes, sats = output.value.value)
                 }
+                val (coinLabels, addressLabels) = diagramLabels()
                 diagramFor(
                     inputs = inputs,
                     outputs = outputs,
                     destinationAddress = destination,
                     params = params,
-                    coinLabels = labelRepository.getAll().associate {
-                        "${it.txid}:${it.vout}" to it.label
-                    },
-                    addressLabels = labelRepository.addrLabels(),
+                    coinLabels = coinLabels,
+                    addressLabels = addressLabels,
                 )
-            } catch (t: Throwable) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Exception) {
                 Timber.e(t, "tx diagram build failed")
                 null
             }
@@ -1037,6 +1056,13 @@ class SendViewModel : ViewModel() {
                 _txDiagram.value = diagram
             }
         }
+    }
+
+    /** Coin and address labels the diagram reads. A seam so a test needs no label store. */
+    @VisibleForTesting
+    internal var diagramLabels: suspend () -> Pair<Map<String, String>, Map<String, String>> = {
+        labelRepository.getAll().associate { "${it.txid}:${it.vout}" to it.label } to
+            labelRepository.addrLabels()
     }
 
     /** #566: the bytes [makeTx] captured. Null when there is no review. */
@@ -1068,6 +1094,18 @@ class SendViewModel : ViewModel() {
         diagramGeneration++
         _txDiagram.value = null
         shareCacheDir?.let { PsbtShareFiles.deleteAll(it) }
+    }
+
+    /**
+     * An edit to the amount, the fee or the destination while a
+     * reviewed snapshot is held: the snapshot no longer describes what
+     * the form says. Drop it and close the review with a say-so, so
+     * nothing reviewed can be exported after the form moved.
+     */
+    private fun invalidateReviewedSnapshot() {
+        if (reviewedPsbt == null) return
+        clearReviewedPsbt()
+        _freshReview.value = R.string.send_review_edited
     }
 
     fun consumeFreshReview() {
@@ -1146,6 +1184,7 @@ class SendViewModel : ViewModel() {
      * publishes.
      */
     fun setOwnDestination(collectionId: String, pub: PubKeyModel) {
+        invalidateReviewedSnapshot()
         ownDestinationJob?.cancel()
         val generation = ++destinationGeneration
         // #654: classify the pub by its OWN xpub serialization before
@@ -1187,9 +1226,10 @@ class SendViewModel : ViewModel() {
                 isLabelled = { it in labelled },
                 derive = { index -> derivedReceiveAddress(pub.pubKey, pub.type, index) },
             )
-            val rederived = (walk as? FreshWalk.Found)
-                ?.let { derivedReceiveAddress(pub.pubKey, pub.type, it.index) }
-            val verified = walk is FreshWalk.Found && rederived == walk.address
+            // L5: the walk's address must pay the script an independent
+            // derivation puts at the same index - bytes, not strings.
+            val verified = walk is FreshWalk.Found &&
+                walkAddressMatches(walk.address, pub.pubKey, pub.type, walk.index)
             withContext(Dispatchers.Main) {
                 if (generation != destinationGeneration) return@withContext
                 when {
@@ -1247,6 +1287,7 @@ class SendViewModel : ViewModel() {
     private class ReviewedPsbt(
         val bytes: ByteArray,
         val outpoints: Set<String>,
+        val destination: String,
     )
 }
 
