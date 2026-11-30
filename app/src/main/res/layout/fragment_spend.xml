@@ -17,6 +17,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content">
 
+            <!-- #712: 16dp end inset - the scan menu joins the 16dp right
+                         column every field on this page already sits in. -->
             <com.google.android.material.appbar.MaterialToolbar
                 android:id="@+id/sendAppBar"
                 android:elevation="0dp"
@@ -24,6 +26,7 @@
                 android:layout_height="wrap_content"
                 app:title="Send"
                 app:menu="@menu/send_menu"
+                app:contentInsetEnd="16dp"
                 app:navigationIcon="@drawable/ic_baseline_arrow_back_24"
                 app:collapseIcon="@drawable/ic_close_black_24dp"
                 app:layout_scrollFlags="snap"
