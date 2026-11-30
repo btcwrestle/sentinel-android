@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.util.TypedValue
+import android.view.Choreographer
 import android.view.LayoutInflater
 import android.view.View
 import android.view.View.GONE
@@ -68,12 +69,15 @@ import com.samourai.wallet.util.FormatsUtilGeneric
 import com.samourai.wallet.util.XPUB
 import com.sparrowwallet.hummingbird.UR
 import com.sparrowwallet.hummingbird.registry.RegistryType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.bouncycastle.util.encoders.Hex
 import org.koin.java.KoinJavaComponent.inject
 import timber.log.Timber
+import java.math.BigDecimal
 import java.math.BigInteger
 import java.text.DecimalFormat
 import java.util.*
@@ -82,7 +86,7 @@ class SendFragment : Fragment() {
 
     private var isBTCEditing = false
     private var isFiatEditing = false
-    private var amount: Double = 0.0
+    private var amountSats: Long = 0L
     private var rate: ExchangeRateRepository.Rate = ExchangeRateRepository.Rate("", 0)
     private val exchangeRateRepository: ExchangeRateRepository by inject(ExchangeRateRepository::class.java)
     private var address: String = ""
@@ -107,6 +111,8 @@ class SendFragment : Fragment() {
     private var availableBalance: Long = 0L
     // #190: the account's spendable figure; availableBalance is this, or the
     // pinned coins' total while a manual selection is in force.
+    // #612: only shown until the account's coins load; after that the
+    // figure is the ViewModel's selectableSpendable, summed from the coins.
     private var accountSpendable: Long = 0L
 
     // #385: one open per destination. A second tap while the first
@@ -114,6 +120,12 @@ class SendFragment : Fragment() {
     // another activity) on top of the first.
     private val unsignedScreen = ScreenLatch()
     private val broadcastScreen = ScreenLatch()
+
+    // #706: the Compose tap has started a review that is not open yet.
+    // It opens when the diagram has painted and the QR frames are built.
+    private var reviewPending = false
+    private var diagramLanded = false
+    private var qrLanded = false
     private val exportMenu = ScreenLatch()
 
     // #350: the shared scan-gate state, the #247/#248 shape - payload and
@@ -222,27 +234,8 @@ class SendFragment : Fragment() {
             DecimalFormat.getNumberInstance().currency = Currency.getInstance(rate.currency)
         }
 
-        fragmentSpendBinding.fragmentComposeTx.totalBTC.setOnClickListener {
-            // #643: use-max reads the figure out loud and fills the amount
-            // field - both leak under street mode, so the tap is a silent
-            // no-op; the masked row self-explains.
-            if (prefsUtil.streetMode == true) return@setOnClickListener
-            viewModel.setAmount(availableBalance.div(1e8))
-            setBtcEdit(decimalFormatBTC.format(availableBalance.div(1e8)).toString())
-            val fiatRate = availableBalance.div(1e8).times(rate.rate)
-            setFiatEdit(DecimalFormat.getNumberInstance().format(fiatRate))
-        }
-
-        fragmentSpendBinding.fragmentComposeTx.textView12.setOnClickListener {
-            // #643: use-max reads the figure out loud and fills the amount
-            // field - both leak under street mode, so the tap is a silent
-            // no-op; the masked row self-explains.
-            if (prefsUtil.streetMode == true) return@setOnClickListener
-            viewModel.setAmount(availableBalance.div(1e8))
-            setBtcEdit(decimalFormatBTC.format(availableBalance.div(1e8)).toString())
-            val fiatRate = availableBalance.div(1e8).times(rate.rate)
-            setFiatEdit(DecimalFormat.getNumberInstance().format(fiatRate))
-        }
+        fragmentSpendBinding.fragmentComposeTx.totalBTC.setOnClickListener { spendAvailable() }
+        fragmentSpendBinding.fragmentComposeTx.textView12.setOnClickListener { spendAvailable() }
 
         watchAddressAndAmount()
 
@@ -290,13 +283,15 @@ class SendFragment : Fragment() {
             qrCodeString = it
         }
 
-        // #635/#685: paint the pre-QR diagram for the snapshot the
-        // screen just opened - and clear the card when the review
-        // closes. The review painting closes the Compose-tap window:
-        // the pair above the button rests from the tap until here.
+        // #635: paint the pre-QR diagram for the snapshot the screen
+        // just opened - and clear the card when the review closes.
+        // #706: its landing is one half of what opens the review.
         viewModel.txDiagram.observe(viewLifecycleOwner) {
-            viewModel.endComposeTap()
             renderTxDiagram(it)
+            if (reviewPending) {
+                diagramLanded = true
+                openReviewWhenReady()
+            }
         }
 
         // #566: a reviewed input was spent or frozen. Close the review
@@ -343,9 +338,10 @@ class SendFragment : Fragment() {
             }
         }
         // A do-not-spend mark does not rewrite the UTXO rows, so the
-        // table observer never sees a freeze on its own.
+        // table observer never sees a freeze on its own. #612: the figure
+        // and the pool compose spends are re-derived with it.
         UtxoMetaUtil.blockedChanges.observe(viewLifecycleOwner) {
-            viewModel.recheckReviewedInputs()
+            viewModel.onDoNotSpendChanged()
         }
 
         viewModel.validSpend.observe(viewLifecycleOwner) {
@@ -358,22 +354,20 @@ class SendFragment : Fragment() {
         // show while selection validation runs OR the Compose-tap work
         // does, so the button's wait reads as work in progress, not as
         // a dead button.
-        viewModel.composing.observe(viewLifecycleOwner) { computing ->
-            fragmentSpendBinding.computingBar.visibility = if (computing) View.VISIBLE else View.GONE
-            fragmentSpendBinding.computingNote.visibility = if (computing) View.VISIBLE else View.GONE
-        }
+        viewModel.composing.observe(viewLifecycleOwner) { renderComposeStatus() }
 
         // #294: say why the button is disabled, on the field responsible.
         viewModel.spendBlocker.observe(viewLifecycleOwner) { showSpendBlocker(it) }
+        fragmentSpendBinding.composeRetryBtn.setOnClickListener { viewModel.retryCompose() }
         viewModel.unsyncedXpubNote.observe(viewLifecycleOwner) { note ->
-            val label = fragmentSpendBinding.fragmentComposeTx.unsyncedXpubNote
+            val label = fragmentSpendBinding.unsyncedXpubNote
             label.text = note.orEmpty()
             label.visibility = if (note.isNullOrEmpty()) View.GONE else View.VISIBLE
         }
         // #702: the neutral round note - up while a sync round has the
         // verdict quieted, gone the moment an honest verdict lands.
         viewModel.roundNotice.observe(viewLifecycleOwner) { resId ->
-            val note = fragmentSpendBinding.fragmentComposeTx.roundNote
+            val note = fragmentSpendBinding.roundNote
             note.text = resId?.let { getString(it) }.orEmpty()
             note.visibility = if (resId == null) View.GONE else View.VISIBLE
         }
@@ -395,6 +389,17 @@ class SendFragment : Fragment() {
                 Toast.makeText(context, getString(R.string.copied_to_clipboard), Toast.LENGTH_SHORT)
                         .show()
             }
+        }
+
+        // #612: a spend-all sends the coins' total minus the miner fee.
+        // setBtcEdit does not count as an edit, so spend-all stays on.
+        viewModel.spendAllSentSats.observe(viewLifecycleOwner) { sent ->
+            if (sent == null || _fragmentSpendBinding == null || !viewModel.isSpendAll()) {
+                return@observe
+            }
+            amountSats = sent
+            setBtcEdit(SatsAmount.formatBtc(sent))
+            setFiatFor(sent)
         }
 
         viewModel.minerFee.observe(viewLifecycleOwner) {
@@ -444,39 +449,17 @@ class SendFragment : Fragment() {
             // then left that second screen up. A compose that produces
             // no PSBT releases the latch so the form can be retried.
             if (!unsignedScreen.tryOpen()) return@setOnClickListener
-            // #685: the tap work joins the window - makeTx, the diagram
-            // build, the transform. One input is instant; twelve read
-            // as work in progress with the pair up, not a hung button.
+            // #685/#706: the bar goes up at the tap and a frame draws
+            // with it BEFORE the compose work starts - the work used to
+            // run inside this handler, so the frame never drew and only
+            // the status bar colour (a window attribute, applied apart
+            // from the view tree) showed. The review opens once the
+            // diagram and the QR frames have both landed.
+            reviewPending = true
+            diagramLanded = false
+            qrLanded = false
             viewModel.beginComposeTap()
-            // #644: the label typed beside To is written at compose.
-            // Only a typed external destination is labelled - a fresh
-            // own-collection walk address must never be marked as
-            // handed out. A blank label writes nothing.
-            viewModel.setDestinationLabel(
-                fragmentSpendBinding.destinationLabelEditText.text?.toString().orEmpty()
-            )
-            if (!viewModel.makeTx()) {
-                unsignedScreen.tryClose()
-                when (viewModel.takeSnapshotError()) {
-                    SendViewModel.PsbtSnapshotError.REBUILD_IN_FLIGHT ->
-                        // #702: a round in flight is the likelier reason
-                        // a rebuild is owed - say that, not "rebuilding".
-                        if (SyncRoundSignal.isRoundInFlight) {
-                            toast(R.string.send_syncing_input_note)
-                        } else {
-                            toast(R.string.send_psbt_rebuilding)
-                        }
-                    SendViewModel.PsbtSnapshotError.UNUSABLE ->
-                        toast(R.string.send_psbt_unusable)
-                    null -> Unit
-                }
-                // #685: no review opens - the tap window closes here.
-                viewModel.endComposeTap()
-                return@setOnClickListener
-            }
-            viewModel.buildTxDiagram()
-            requireActivity().window.statusBarColor = ContextCompat.getColor(requireContext(), R.color.v3_accent)
-            containerTransform(fragmentSpendBinding.fragmentBroadcastTx.unsignedTxView, fragmentSpendBinding.composeBtn)
+            afterBarFrame { composeTap() }
         }
 
         setUpToolbar()
@@ -502,6 +485,66 @@ class SendFragment : Fragment() {
         if (viewModel.isWrongNetworkAddress(scanned)) {
             Toast.makeText(requireContext(), getString(R.string.send_error_wrong_network), Toast.LENGTH_LONG).show()
         }
+    }
+
+    /**
+     * #706: run [work] once a frame carrying the compose bar has been
+     * drawn. The first frame callback runs at the start of the frame
+     * that lays out and draws the bar; the second at the start of the
+     * next, after that frame was handed to the renderer.
+     */
+    private fun afterBarFrame(work: () -> Unit) {
+        val choreographer = Choreographer.getInstance()
+        choreographer.postFrameCallback {
+            choreographer.postFrameCallback {
+                if (_fragmentSpendBinding != null && reviewPending) work()
+            }
+        }
+    }
+
+    /** #706: the Compose-tap work - makeTx, then the diagram build. */
+    private fun composeTap() {
+        // #644: the label typed beside To is written at compose.
+        // Only a typed external destination is labelled - a fresh
+        // own-collection walk address must never be marked as
+        // handed out. A blank label writes nothing.
+        viewModel.setDestinationLabel(
+            fragmentSpendBinding.destinationLabelEditText.text?.toString().orEmpty()
+        )
+        if (!viewModel.makeTx()) {
+            unsignedScreen.tryClose()
+            when (viewModel.takeSnapshotError()) {
+                SendViewModel.PsbtSnapshotError.REBUILD_IN_FLIGHT ->
+                    // #702: a round in flight is the likelier reason
+                    // a rebuild is owed - say that, not "rebuilding".
+                    if (SyncRoundSignal.isRoundInFlight) {
+                        toast(R.string.send_syncing_input_note)
+                    } else {
+                        toast(R.string.send_psbt_rebuilding)
+                    }
+                SendViewModel.PsbtSnapshotError.UNUSABLE ->
+                    toast(R.string.send_psbt_unusable)
+                null -> Unit
+            }
+            // #685: no review opens - the bar comes down here.
+            reviewPending = false
+            viewModel.endComposeTap()
+            return
+        }
+        viewModel.buildTxDiagram()
+    }
+
+    /**
+     * #706: open the review once the diagram has painted and the QR
+     * frames are built, so the bar is up from the tap until the screen
+     * is there - not behind it while the screen is still empty.
+     */
+    private fun openReviewWhenReady() {
+        if (!reviewPending || !diagramLanded || !qrLanded) return
+        reviewPending = false
+        viewModel.endComposeTap()
+        requireActivity().window.statusBarColor = ContextCompat.getColor(requireContext(), R.color.v3_accent)
+        containerTransform(fragmentSpendBinding.fragmentBroadcastTx.unsignedTxView, fragmentSpendBinding.composeBtn)
     }
 
     private fun setUpToolbar() {
@@ -724,6 +767,8 @@ class SendFragment : Fragment() {
                 getString(R.string.send_error_wrong_network)
             SendViewModel.SpendBlocker.DESTINATION_UNVERIFIED ->
                 getString(R.string.send_destination_unverified)
+            SendViewModel.SpendBlocker.CHANGE_IS_DESTINATION ->
+                getString(R.string.send_error_change_is_destination)
             else -> null
         }
         val amountError = when (blocker) {
@@ -731,10 +776,6 @@ class SendFragment : Fragment() {
                 getString(R.string.send_error_no_funds)
             SendViewModel.SpendBlocker.INSUFFICIENT_FUNDS ->
                 getString(R.string.send_error_insufficient_funds)
-            // #702: the unpaired refusal names the Dojo - the table only
-            // mirrors the last sync against the previous pairing.
-            SendViewModel.SpendBlocker.NO_DOJO ->
-                getString(R.string.send_error_dojo_not_connected)
             SendViewModel.SpendBlocker.CANNOT_COMPOSE ->
                 getString(R.string.send_error_cannot_compose)
             SendViewModel.SpendBlocker.SELECTION_INSUFFICIENT ->
@@ -745,8 +786,60 @@ class SendFragment : Fragment() {
                 getString(R.string.send_error_selection_missing)
             else -> null
         }
-        fragmentSpendBinding.toEditText.error = addressError
-        fragmentSpendBinding.btcEditTextLayout.error = amountError
+        // #706/#673: both lines go to the advisory container under the
+        // amount rows, never into a field's own error slot - that grew
+        // the BTC box and pushed the amount rows out of line.
+        setAdvisory(fragmentSpendBinding.addressAdvisory, addressError)
+        setAdvisory(fragmentSpendBinding.amountAdvisory, amountError)
+        renderComposeStatus()
+    }
+
+    private fun setAdvisory(line: TextView, text: String?) {
+        line.text = text.orEmpty()
+        line.visibility = if (text.isNullOrEmpty()) View.GONE else View.VISIBLE
+    }
+
+    /**
+     * #612/#685/#706: the one status row above COMPOSE - the bar and its
+     * line while inputs and fee calculate ("Calculating...") and from the
+     * Compose tap until the review opens ("Composing..."), or the reason
+     * a Dojo or prev-tx failure stopped the compose, with Retry. A Dojo
+     * failure is not the amount's fault, so it is shown here instead of
+     * under BTC.
+     */
+    private fun renderComposeStatus() {
+        showComposeStatus(viewModel.spendBlocker.value ?: SendViewModel.SpendBlocker.NONE)
+    }
+
+    private fun showComposeStatus(blocker: SendViewModel.SpendBlocker) {
+        val binding = _fragmentSpendBinding ?: return
+        val failure = when (blocker) {
+            // #612: no Dojo paired speaks here, once - with the #702
+            // refusal it replaces under BTC (same state, named once).
+            SendViewModel.SpendBlocker.NO_DOJO ->
+                getString(R.string.send_error_no_dojo)
+            SendViewModel.SpendBlocker.DOJO_UNREACHABLE ->
+                getString(R.string.send_error_dojo_unreachable)
+            SendViewModel.SpendBlocker.PREV_TX_UNVERIFIED ->
+                getString(R.string.send_error_prev_tx_unverified)
+            else -> null
+        }
+        // A pending review keeps the bar up even if a validation verdict
+        // posted just before the tap lands after it and clears the flag.
+        val working = (viewModel.composing.value == true || reviewPending) && failure == null
+        binding.computingBar.visibility = if (working) View.VISIBLE else View.GONE
+        val line = when {
+            failure != null -> failure
+            working -> getString(
+                if (reviewPending) R.string.send_composing_tap else R.string.send_computing
+            )
+            else -> ""
+        }
+        binding.composeStatusText.text = line
+        binding.composeStatusText.visibility = if (line.isEmpty()) View.GONE else View.VISIBLE
+        binding.composeStatusRow.visibility = if (line.isEmpty()) View.GONE else View.VISIBLE
+        binding.composeRetryBtn.visibility =
+            if (failure != null && blocker.canRetry) View.VISIBLE else View.GONE
     }
 
     /**
@@ -804,13 +897,15 @@ class SendFragment : Fragment() {
     }
 
     private fun showAvailable() {
+        if (_fragmentSpendBinding == null) return
         val pinnedTotal = viewModel.pinnedTotal.value
         val pinned = !viewModel.pinnedOutpoints.value.isNullOrEmpty()
-        val capped = viewModel.selectableSpendable.value
+        // #612: the sum of the coins compose spends (#612 fix 1).
+        val pool = viewModel.selectableSpendable.value
         availableBalance = if (pinned && pinnedTotal != null) {
             pinnedTotal
         } else {
-            capped ?: accountSpendable
+            pool ?: accountSpendable
         }
         // #643: the available figure follows the wallet's display selection
         // through the one formatter door - street mode masks it with the rest.
@@ -828,8 +923,19 @@ class SendFragment : Fragment() {
      * still close if the two ever diverge.
      */
     private fun closeUnsignedScreen() {
+        // #706: Back while the review is still being built cancels the
+        // compose - nothing is on screen to transform away from.
+        if (reviewPending) {
+            reviewPending = false
+            cancelQr()
+            viewModel.endComposeTap()
+            viewModel.clearReviewedPsbt()
+            unsignedScreen.tryClose()
+            return
+        }
         // #566: the reviewed PSBT does not outlive the screen. The
         // cache file is a separate follow-up and is not deleted here.
+        cancelQr()
         viewModel.clearReviewedPsbt()
         val unsigned = fragmentSpendBinding.fragmentBroadcastTx.unsignedTxView
         val wasOpen = unsignedScreen.tryClose()
@@ -869,8 +975,14 @@ class SendFragment : Fragment() {
 
     private fun watchAddressAndAmount() {
         fragmentSpendBinding.fiatEditTextLayout.hint = exchangeRateRepository.getRateLive().value?.currency
-        fragmentSpendBinding.fiatEditText.addTextChangedListener { onFiatValueChange(it.toString()) }
-        fragmentSpendBinding.btcEditText.addTextChangedListener { onBtcValueChanged(it.toString()) }
+        fragmentSpendBinding.fiatEditText.addTextChangedListener {
+            val text = cappedEditableText(it)
+            onFiatValueChange(text)
+        }
+        fragmentSpendBinding.btcEditText.addTextChangedListener {
+            val text = cappedEditableText(it)
+            onBtcValueChanged(text)
+        }
         fragmentSpendBinding.btcAddress.addTextChangedListener {
             // #713 leg-7: the zebra re-stripe replays the field's own
             // text as a second change - neither watcher may react to
@@ -930,74 +1042,132 @@ class SendFragment : Fragment() {
         }
     }
 
+    private fun cappedEditableText(editable: CharSequence?): String {
+        if (editable == null) return ""
+        return if (editable.length > SatsAmount.MAX_INPUT_LENGTH) {
+            editable.subSequence(0, SatsAmount.MAX_INPUT_LENGTH + 1).toString()
+        } else {
+            editable.toString()
+        }
+    }
+
+    private fun clearEnteredAmount(clearBtcField: Boolean, clearFiatField: Boolean = true) {
+        if (clearBtcField) setBtcEdit("")
+        if (clearFiatField) setFiatEdit("")
+        amountSats = 0L
+        viewModel.setAmountSats(0L)
+    }
+
     private fun onBtcValueChanged(btcString: String) {
         if (isBTCEditing) {
             return
         }
         try {
+            if (btcString.length > SatsAmount.MAX_INPUT_LENGTH) {
+                clearEnteredAmount(clearBtcField = true)
+                return
+            }
             if (btcString.isEmpty()) {
                 setBtcEdit("")
-                setFiatEdit("")
-            }
-            if (btcString.split(".").size > 1 && btcString.split(".")[1].length > 8) {
-                setBtcEdit(btcString.dropLast(btcString.split(".")[1].length-8))
+                // #612: an emptied field is no amount, not the last one typed.
+                clearEnteredAmount(clearBtcField = false)
                 return
             }
-            val btc: Double = btcString.toDouble()
-            amount = btc
-            if (btc > 21000000.0) {
-                setFiatEdit("")
-                setBtcEdit("")
+            val parts = btcString.split(".")
+            val effectiveBtc = if (parts.size == 2 && parts[1].length > 8) {
+                (parts[0] + "." + parts[1].take(8)).also { setBtcEdit(it) }
+            } else {
+                btcString
+            }
+            // #612: exact decimal to sats. toDouble() then * 1e8 built
+            // 28,999,999 sats for 0.29.
+            val sats = SatsAmount.parseBtc(effectiveBtc)
+            if (sats == null) {
+                val overMax = effectiveBtc.trim().toBigDecimalOrNull()
+                    ?.let { it > BigDecimal.valueOf(21_000_000L) } == true
+                clearEnteredAmount(clearBtcField = overMax)
                 return
             }
-            if (amount <= 0) {
-                fragmentSpendBinding.composeBtn.alpha = 0.6f
-                fragmentSpendBinding.composeBtn.isEnabled = false
+            if (sats <= 0L) {
+                clearEnteredAmount(clearBtcField = false)
                 return
             }
-            val fiatRate = btc.times(rate.rate)
-            setFiatEdit(DecimalFormat.getNumberInstance().format(fiatRate))
-            viewModel.setAmount(amount)
+            amountSats = sats
+            setFiatFor(amountSats)
+            viewModel.setAmountSats(amountSats)
         } catch (Ex: Exception) {
-
+            clearEnteredAmount(clearBtcField = false)
         }
     }
 
+    /** The fiat field for [sats]. Display only; the amount stays in sats. */
+    private fun setFiatFor(sats: Long) {
+        val fiatRate = SatsAmount.satsToFiat(sats, rate.rate)
+        setFiatEdit(DecimalFormat.getNumberInstance().format(fiatRate))
+    }
+
+    /**
+     * #612: tapping the available total is "spend all", not "type this
+     * figure". Compose spends every spendable coin to one output, so a
+     * figure that lags the coins cannot break it. The field shows the
+     * figure until compose reports what is actually sent.
+     */
+    private fun spendAvailable() {
+        // #643: use-max reads the figure out loud and fills the amount
+        // field - both leak under street mode, so the tap is a silent
+        // no-op; the masked row self-explains.
+        if (prefsUtil.streetMode == true) return
+        amountSats = availableBalance
+        viewModel.setSpendAll(availableBalance)
+        setBtcEdit(SatsAmount.formatBtc(availableBalance))
+        setFiatFor(availableBalance)
+    }
+
     private fun onFiatValueChange(fiatString: String) {
-        val ungroupedFiat = fiatString.replace((DecimalFormat.getInstance() as DecimalFormat).decimalFormatSymbols.groupingSeparator.toString(), "")
         if (isFiatEditing) {
             return
         }
-        if (ungroupedFiat.contains(".") && ungroupedFiat.split(".")[1].length > 2) {
-            setFiatEdit(ungroupedFiat.dropLast(1))
+        if (fiatString.length > SatsAmount.MAX_INPUT_LENGTH) {
+            clearEnteredAmount(clearBtcField = true, clearFiatField = true)
             return
         }
+        val grouping = (DecimalFormat.getInstance() as DecimalFormat)
+            .decimalFormatSymbols.groupingSeparator.toString()
+        val ungroupedFiat = fiatString.replace(grouping, "")
         try {
             if (ungroupedFiat.isEmpty()) {
-                setBtcEdit("")
-                setFiatEdit("")
-                fragmentSpendBinding.composeBtn.alpha = 0.6f
-                fragmentSpendBinding.composeBtn.isEnabled = false
+                clearEnteredAmount(clearBtcField = true, clearFiatField = true)
+                return
             }
-            val fiat: Double = ungroupedFiat.toDouble()
-            val btcRate = (1 / rate.rate.toFloat()) * fiat.toFloat()
-            if (btcRate > 21000000.0) {
-                setBtcEdit("")
-                setFiatEdit("")
+            val parts = ungroupedFiat.split(".")
+            val effectiveFiat = if (parts.size == 2 && parts[1].length > 2) {
+                (parts[0] + "." + parts[1].take(2)).also { setFiatEdit(it) }
+            } else {
+                ungroupedFiat
+            }
+            val fiat = SatsAmount.parseFiat(effectiveFiat)
+            if (fiat == null) {
+                clearEnteredAmount(clearBtcField = true, clearFiatField = false)
+                return
+            }
+            val sats = SatsAmount.fiatToSats(effectiveFiat, rate.rate)
+            if (sats == null) {
+                clearEnteredAmount(clearBtcField = true, clearFiatField = true)
                 return
             }
 
-            if (ungroupedFiat.get(ungroupedFiat.lastIndex).equals('.'))
+            if (effectiveFiat.endsWith('.'))
                 setFiatEdit(DecimalFormat.getNumberInstance().format(fiat) + ".")
             else
                 setFiatEdit(DecimalFormat.getNumberInstance().format(fiat))
 
-            setBtcEdit(MonetaryUtil.getInstance().formatToBtc((btcRate * 1e8).toLong()))
-            val btc: Double = MonetaryUtil.getInstance().formatToBtc((btcRate * 1e8).toLong()).toDouble()
-            amount = btc
-            viewModel.setAmount(amount)
+            // #612: the sats this fiat figure converts to are the amount,
+            // computed via BigDecimal without Float rounding loss.
+            setBtcEdit(MonetaryUtil.getInstance().formatToBtc(sats))
+            amountSats = sats
+            viewModel.setAmountSats(amountSats)
         } catch (Ex: Exception) {
-
+            clearEnteredAmount(clearBtcField = true, clearFiatField = false)
         }
     }
 
@@ -1030,6 +1200,12 @@ class SendFragment : Fragment() {
 
     fun setCollection(mCollection: PubKeyCollection) {
         this.mCollection = mCollection
+        // #612: a sync pushes the collection once per key. The figure was
+        // only redrawn on resume, a From change or a coin-control change.
+        if (_fragmentSpendBinding != null && isAdded) {
+            viewModel.onCollectionUpdated()
+            showAvailable()
+        }
     }
 
     fun setDropDownPub(index: Int) {
@@ -1063,7 +1239,8 @@ class SendFragment : Fragment() {
 
             view?.isEnabled = true
             view?.alpha = 1f
-            fragmentSpendBinding.composeBtn.isEnabled = true
+            // #612: COMPOSE follows validSpend. Enabling it here undid the
+            // disabled state of the compose this account change started.
             }
     }
 
@@ -1128,7 +1305,7 @@ class SendFragment : Fragment() {
 
                 view?.isEnabled = true
                 view?.alpha = 1f
-                fragmentSpendBinding.composeBtn.isEnabled = true
+                // #612: COMPOSE follows validSpend (see setDropDownPub).
             }
             if (items.size == 0) {
                 return
@@ -1154,6 +1331,9 @@ class SendFragment : Fragment() {
      * subtractions. The spend LOGIC side (SendViewModel.spendableSats
      * and the compose input filter) already excluded blocked coins and
      * is untouched; this is the displayed figure only.
+     *
+     * #612: shown only until the account's coins load. The synced
+     * balances can run ahead of the coins during a sync.
      */
     private fun setBalance(pub: PubKeyModel) {
 
@@ -1589,15 +1769,92 @@ class SendFragment : Fragment() {
             diagramStyle = true,
         )
 
+    /**
+     * #706: the one QR build in flight, so a newer review, Back, a cleared
+     * review or the view going away cancels it. A stale build must never
+     * paint a PSBT other than the one the review holds.
+     */
+    private var qrJob: Job? = null
+
+    /** #706: cancel the QR build and empty the card. */
+    private fun cancelQr() {
+        qrJob?.cancel()
+        qrJob = null
+        _fragmentSpendBinding?.fragmentBroadcastTx?.psbtQRCode?.clear()
+    }
+
+    /** #706: the bytes the QR encodes are the bytes the review exports. */
+    private fun isReviewedPsbt(bytes: ByteArray?): Boolean =
+        bytes != null && viewModel.getPsbtBytes()?.contentEquals(bytes) == true
+
+    /**
+     * #706: the QR could not be built - too large to animate, or the
+     * encode failed. The review does not open without its QR: the bar
+     * comes down, the snapshot is dropped and the form says so.
+     */
+    private fun failReview() {
+        if (!reviewPending) return
+        reviewPending = false
+        cancelQr()
+        viewModel.endComposeTap()
+        viewModel.clearReviewedPsbt()
+        unsignedScreen.tryClose()
+        toast(R.string.send_qr_failed)
+    }
+
+    override fun onDestroyView() {
+        cancelQr()
+        reviewPending = false
+        super.onDestroyView()
+    }
+
     private fun generateQRCode(uri: String) {
-        // Clearing the review publishes an empty string. There is no QR
-        // to draw for that, and decoding it is not a PSBT.
+        // Every emission supersedes the last build. Clearing the review
+        // publishes an empty string: nothing to draw, and decoding it is
+        // not a PSBT.
+        cancelQr()
         if (uri.isEmpty()) return
-        viewModel.viewModelScope.launch(Dispatchers.Default) {
+        qrJob = viewModel.viewModelScope.launch(Dispatchers.Default) {
+            // #706: the decode runs here; the frame encode is off the
+            // main thread inside URQRView.
+            val bytes = try {
+                Hex.decode(uri)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            val ur = bytes?.let {
+                try {
+                    UR.fromBytes(RegistryType.CRYPTO_PSBT.type, it)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+            }
             withContext(Dispatchers.Main) {
-                fragmentSpendBinding.fragmentBroadcastTx.psbtQRCode.maxFragmentLength = 40
-                fragmentSpendBinding.fragmentBroadcastTx.psbtQRCode.fps = 5
-                fragmentSpendBinding.fragmentBroadcastTx.psbtQRCode.setContent(UR.fromBytes(RegistryType.CRYPTO_PSBT.type,Hex.decode(uri)));
+                val binding = _fragmentSpendBinding ?: return@withContext
+                // A review that moved on while this build ran is not ours
+                // to draw.
+                if (!isReviewedPsbt(bytes)) return@withContext
+                if (ur == null) {
+                    Timber.e("QR: the reviewed PSBT did not decode")
+                    failReview()
+                    return@withContext
+                }
+                val qr = binding.fragmentBroadcastTx.psbtQRCode
+                // The review opens once the frames of THIS snapshot land.
+                qr.setOnFramesReadyListener {
+                    if (reviewPending && isReviewedPsbt(bytes)) {
+                        qrLanded = true
+                        openReviewWhenReady()
+                    }
+                }
+                qr.setOnFramesFailedListener { failReview() }
+                qr.maxFragmentLength = 40
+                qr.fps = 5
+                qr.setContent(ur)
             }
         }
     }

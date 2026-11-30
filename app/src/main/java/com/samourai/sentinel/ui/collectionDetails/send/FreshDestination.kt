@@ -5,6 +5,12 @@ import com.samourai.sentinel.core.hd.HD_Account
 import com.samourai.sentinel.core.segwit.P2SH_P2WPKH
 import com.samourai.sentinel.data.AddressTypes
 import com.samourai.wallet.segwit.SegwitAddress
+import kotlinx.coroutines.CancellationException
+import org.bitcoinj.core.Base58
+import org.bitcoinj.core.Sha256Hash
+import org.bitcoinj.core.Utils
+import org.bitcoinj.crypto.DeterministicKey
+import org.bitcoinj.crypto.HDKeyDerivation
 
 /**
  * #635 slice 1: the send screen's destination and the fresh-address
@@ -76,9 +82,26 @@ internal fun freshnessOf(
     usedAddresses: Set<String>,
     isLabelled: (String) -> Boolean,
 ): FreshnessReason? = when {
-    usedAddresses.contains(candidate) -> FreshnessReason.HISTORY
-    isLabelled(candidate) -> FreshnessReason.LABEL
+    isUsed(candidate, usedAddresses) -> FreshnessReason.HISTORY
+    isLabelledAnyCase(candidate, isLabelled) -> FreshnessReason.LABEL
     else -> null
+}
+
+/** A bech32 address is the same address in either case; base58 is case-sensitive. */
+private fun isBech32Text(address: String): Boolean {
+    val lower = address.lowercase()
+    return lower.startsWith("bc1") || lower.startsWith("tb1") || lower.startsWith("bcrt1")
+}
+
+private fun isUsed(candidate: String, used: Set<String>): Boolean {
+    if (used.contains(candidate)) return true
+    return isBech32Text(candidate) && used.any { it.equals(candidate, ignoreCase = true) }
+}
+
+private fun isLabelledAnyCase(candidate: String, isLabelled: (String) -> Boolean): Boolean {
+    if (isLabelled(candidate)) return true
+    return isBech32Text(candidate) &&
+        (isLabelled(candidate.lowercase()) || isLabelled(candidate.uppercase()))
 }
 
 /**
@@ -141,6 +164,81 @@ internal fun derivedReceiveAddress(
         }
         else -> null
     }
+}
+
+/**
+ * #635: the output script the wallet's own keys put at receive
+ * [index], derived through a second door - the serialized key parsed
+ * and stepped with the raw BIP32 calls, the script assembled from the
+ * key hash - so it shares no code with [derivedReceiveAddress]. The
+ * walk's address must pay exactly this script before it is trusted.
+ * Null for a type or key it cannot handle: the caller refuses.
+ */
+internal fun independentReceiveScript(
+    pubKey: String,
+    type: AddressTypes?,
+    index: Int,
+): ByteArray? {
+    val params = SentinelState.getNetworkParam() ?: return null
+    if (index < 0) return null
+    return try {
+        val raw = Base58.decodeChecked(pubKey)
+        if (raw.size != 78) return null
+        // SLIP-132 y/z/u/v prefixes carry the same key bytes: stand the
+        // key up under the network's plain xpub header to step it.
+        val header = params.bip32HeaderPub
+        raw[0] = (header ushr 24).toByte()
+        raw[1] = (header ushr 16).toByte()
+        raw[2] = (header ushr 8).toByte()
+        raw[3] = header.toByte()
+        val account = DeterministicKey.deserializeB58(
+            Base58.encode(raw + Sha256Hash.hashTwice(raw).copyOfRange(0, 4)),
+            params,
+        )
+        val chain = HDKeyDerivation.deriveChildKey(account, 0)
+        val key = HDKeyDerivation.deriveChildKey(chain, index)
+        val hash = key.pubKeyHash
+        when (type) {
+            AddressTypes.BIP44 -> byteArrayOf(0x76, 0xa9.toByte(), 0x14) + hash +
+                byteArrayOf(0x88.toByte(), 0xac.toByte())
+            AddressTypes.BIP49 -> {
+                val redeem = byteArrayOf(0x00, 0x14) + hash
+                byteArrayOf(0xa9.toByte(), 0x14) + Utils.sha256hash160(redeem) +
+                    byteArrayOf(0x87.toByte())
+            }
+            AddressTypes.BIP84 -> byteArrayOf(0x00, 0x14) + hash
+            else -> null
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+}
+
+/**
+ * #635: the walk's answer is trusted only when [address] pays the
+ * script [expectedScript] returns for the same index - compared as
+ * bytes, so a casing or encoding quirk in the string can neither pass
+ * nor fail it. A script that cannot be derived refuses.
+ */
+internal fun walkAddressMatches(
+    address: String,
+    pubKey: String,
+    type: AddressTypes?,
+    index: Int,
+    expectedScript: (String, AddressTypes?, Int) -> ByteArray? = ::independentReceiveScript,
+    scriptOf: (String) -> ByteArray = TransactionComposer.Companion::outputScriptFor,
+): Boolean {
+    val expected = expectedScript(pubKey, type, index) ?: return false
+    val actual = try {
+        scriptOf(address)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        return false
+    }
+    return expected.contentEquals(actual)
 }
 
 /**

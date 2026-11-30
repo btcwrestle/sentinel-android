@@ -106,7 +106,6 @@
                         android:layout_marginStart="4dp"
                         android:layout_weight="1"
                         android:hint="BTC"
-                        app:layout_constraintBottom_toBottomOf="parent"
                         app:layout_constraintEnd_toStartOf="@+id/guideline12"
                         app:layout_constraintStart_toStartOf="parent"
                         app:layout_constraintTop_toTopOf="parent">
@@ -117,6 +116,7 @@
                             android:layout_height="wrap_content"
                             android:imeOptions="flagNoPersonalizedLearning"
                             android:inputType="number|textMultiLine"
+                            android:maxLength="32"
                             android:textSize="14sp" />
 
                     </com.google.android.material.textfield.TextInputLayout>
@@ -127,7 +127,6 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="4dp"
                         android:layout_weight="1"
-                        app:layout_constraintBottom_toBottomOf="parent"
                         app:layout_constraintEnd_toEndOf="parent"
                         app:layout_constraintStart_toStartOf="@+id/guideline12"
                         app:layout_constraintTop_toTopOf="parent"
@@ -139,6 +138,7 @@
                             android:layout_height="wrap_content"
                             android:imeOptions="flagNoPersonalizedLearning"
                             android:inputType="number|textMultiLine"
+                            android:maxLength="32"
                             android:textSize="14sp" />
 
                     </com.google.android.material.textfield.TextInputLayout>
@@ -151,6 +151,46 @@
                         app:layout_constraintGuide_percent="0.5" />
 
                 </androidx.constraintlayout.widget.ConstraintLayout>
+
+                <!-- #706/#673: every advisory and error of the Send page
+                     lives here - one full-width, centred container under
+                     the BTC and USD rows. They used to be TextInputLayout
+                     errors inside the BTC (and To) field: the error line
+                     grew that field's box, and both amount fields were
+                     centred in their row, so the USD box floated off the
+                     BTC one whenever an error appeared (#673: always, in
+                     a collection with no spendable coins). The amount
+                     fields are top-anchored now and never carry an error,
+                     so nothing here can move them. -->
+                <LinearLayout
+                    android:id="@+id/sendAdvisories"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_horizontal"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/addressAdvisory"
+                        style="@style/SendAdvisory"
+                        android:textColor="?attr/colorError" />
+
+                    <TextView
+                        android:id="@+id/amountAdvisory"
+                        style="@style/SendAdvisory"
+                        android:textColor="?attr/colorError" />
+
+                    <TextView
+                        android:id="@+id/unsyncedXpubNote"
+                        style="@style/SendAdvisory"
+                        android:textColor="@color/warning_yellow" />
+
+                    <!-- #702: neutral note while a sync round has input
+                         selection quieted. -->
+                    <TextView
+                        android:id="@+id/roundNote"
+                        style="@style/SendAdvisory"
+                        android:textColor="@color/white" />
+                </LinearLayout>
             </LinearLayout>
 
         </com.google.android.material.appbar.AppBarLayout>
@@ -168,18 +208,22 @@
             android:background="@color/grey_homeActivity"
             android:orientation="vertical">
 
-            <!-- #685: the compose progress pair, moved from the compose
-                 card to above the Compose button - the backup import
-                 screen's importTorProgressBar shape. The window covers
-                 the post-tap work too (makeTx, the diagram build, the
-                 container transform), so a many-input compose reads as
-                 work in progress, not a hung button. -->
+            <!-- #685/#706: the compose progress pair, above the Compose
+                 button, in the backup import screen's shape
+                 (importTorProgressBar + its 12sp grey line): indeterminate
+                 LinearProgressIndicator, v3_accent on md_grey_400, 4dp
+                 track, the button's own width (fab_margin sides), the
+                 line centred under it. It shows while selection
+                 validation runs and from the Compose tap until the review
+                 opens (makeTx, the diagram build, the QR frames). The
+                 strip sits outside the scrolling compose card, so it is
+                 never below the fold. -->
             <com.google.android.material.progressindicator.LinearProgressIndicator
                 android:id="@+id/computingBar"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="32dp"
-                android:layout_marginEnd="32dp"
+                android:layout_marginStart="@dimen/fab_margin"
+                android:layout_marginEnd="@dimen/fab_margin"
                 android:layout_marginTop="8dp"
                 android:indeterminate="true"
                 android:visibility="gone"
@@ -187,20 +231,39 @@
                 app:trackColor="@color/md_grey_400"
                 app:trackThickness="4dp" />
 
-            <TextView
-                android:id="@+id/computingNote"
-                android:layout_width="0dp"
+            <!-- #612/#706: the line under the bar - "Calculating..." /
+                 "Composing..." while it works, or why a Dojo or prev-tx
+                 failure stopped the compose, with Retry. One row: the bar
+                 above is the only progress indicator. -->
+            <LinearLayout
+                android:id="@+id/composeStatusRow"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="16dp"
+                android:layout_marginStart="@dimen/fab_margin"
+                android:layout_marginEnd="@dimen/fab_margin"
                 android:layout_marginTop="4dp"
-                android:layout_marginEnd="16dp"
-                android:layout_marginBottom="4dp"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:text="@string/send_computing"
-                android:textColor="@color/md_grey_400"
-                android:textSize="12sp"
-                android:visibility="gone" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/composeStatusText"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:textColor="@color/md_grey_400"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/composeRetryBtn"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/send_retry"
+                    android:visibility="gone" />
+
+            </LinearLayout>
 
             <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
                 style="@style/Widget.MaterialComponents.ExtendedFloatingActionButton.Icon"
