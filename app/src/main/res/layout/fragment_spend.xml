@@ -49,15 +49,17 @@
                     app:endIconMode="custom"
                     android:hint="To">
 
+                    <!-- #713: wrap the full address, never truncate -
+                         a cut To string cannot be verified. Monospace
+                         so the zebra stripe reads as bars. -->
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/btcAddress"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:ellipsize="end"
+                        android:fontFamily="@font/roboto_mono"
                         android:textSize="14sp"
                         android:imeOptions="flagNoPersonalizedLearning"
-                        android:inputType="textNoSuggestions|textMultiLine"
-                        android:maxLines="2" />
+                        android:inputType="textNoSuggestions|textMultiLine" />
 
                 </com.google.android.material.textfield.TextInputLayout>
 

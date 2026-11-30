@@ -43,17 +43,29 @@ object ZebraStripedAddress {
     private const val CONTRAST_STEP = 0.05f
 
     /**
+     * The painted To-field contents and the cursor to restore.
+     * [cursor] is -1 when the caller had no selection, and is
+     * otherwise clamped to the string.
+     */
+    data class FieldPaint(val text: CharSequence, val cursor: Int)
+
+    /**
      * The address with its every-other-4-char chunk tinted. Never
      * shorter than the plain string; an empty or single-chunk
      * address returns unspanned.
      */
-    fun stripe(context: Context, address: String): CharSequence {
+    fun stripe(context: Context, address: String): CharSequence =
+        stripe(address, themeTextColor(context), themeBackgroundColor(context))
+
+    /**
+     * Same as [stripe] with colours supplied by the caller, so the
+     * chunking and the 3:1 clamp can be tested without a theme.
+     */
+    fun stripe(address: String, textColor: Int, backgroundColor: Int): CharSequence {
         if (address.isEmpty()) return address
         val text = SpannableStringBuilder(address)
         if (address.length <= CHUNK) return text
-        val normal = themeTextColor(context)
-        val background = themeBackgroundColor(context)
-        val alternate = alternateColor(normal, background)
+        val alternate = alternateColor(textColor, backgroundColor)
         var odd = true
         var start = CHUNK
         while (start < address.length) {
@@ -72,6 +84,71 @@ object ZebraStripedAddress {
             odd = !odd
         }
         return text
+    }
+
+    /**
+     * Paint an editable address field. A valid address stripes; a
+     * partial, invalid or empty value comes back as the plain string
+     * with any leftover stripe spans dropped. The character content
+     * is never rewritten. The cursor keeps its offset, clamped to
+     * the string (or left at -1 if the caller had no selection).
+     */
+    fun paintField(
+        current: String,
+        valid: Boolean,
+        cursor: Int,
+        textColor: Int = 0,
+        backgroundColor: Int = 0,
+    ): FieldPaint {
+        val painted = if (valid) {
+            stripe(current, textColor, backgroundColor)
+        } else {
+            current
+        }
+        val nextCursor = if (cursor < 0) cursor else cursor.coerceIn(0, current.length)
+        return FieldPaint(painted, nextCursor)
+    }
+
+    fun paintField(
+        context: Context,
+        current: String,
+        valid: Boolean,
+        cursor: Int,
+    ): FieldPaint = paintField(
+        current,
+        valid,
+        cursor,
+        themeTextColor(context),
+        themeBackgroundColor(context),
+    )
+
+    /** True when [text] already carries zebra [ForegroundColorSpan]s. */
+    fun hasStripeSpans(text: CharSequence?): Boolean {
+        val spanned = text as? Spanned ?: return false
+        return spanned.getSpans(0, spanned.length, ForegroundColorSpan::class.java)
+            .isNotEmpty()
+    }
+
+    /**
+     * Whether the To field needs a setText. A valid address is always
+     * re-striped. An invalid or partial value is rewritten only when
+     * leftover stripe spans would otherwise stay on the prefix -
+     * mid-typing with a still-plain field is left alone, so the IME
+     * is not disturbed.
+     */
+    fun needsRepaint(current: CharSequence?, valid: Boolean): Boolean {
+        if (valid) return !current.isNullOrEmpty()
+        return hasStripeSpans(current)
+    }
+
+    /**
+     * WCAG contrast of two packed colours. Internal so the clamp
+     * tests can pin the 3:1 floor without re-implementing the math.
+     */
+    internal fun contrastRatio(a: Int, b: Int): Double {
+        val lighter = maxOf(luminance(a), luminance(b))
+        val darker = minOf(luminance(a), luminance(b))
+        return (lighter + 0.05) / (darker + 0.05)
     }
 
     /**
@@ -99,12 +176,6 @@ object ZebraStripedAddress {
 
     private fun lerpChannel(from: Int, to: Int, fraction: Float): Int =
         (from + fraction * (to - from)).toInt().coerceIn(0, 255)
-
-    private fun contrastRatio(a: Int, b: Int): Double {
-        val lighter = maxOf(luminance(a), luminance(b))
-        val darker = minOf(luminance(a), luminance(b))
-        return (lighter + 0.05) / (darker + 0.05)
-    }
 
     private fun luminance(color: Int): Double {
         fun channel(value: Int): Double {

@@ -1022,23 +1022,34 @@ class SendFragment : Fragment() {
         fragmentSpendBinding.btcAddress.addTextChangedListener {
             if (stripingToField) return@addTextChangedListener
             val current = it?.toString().orEmpty()
-            if (current.isEmpty() ||
-                !FormatsUtil.isValidBitcoinAddress(current)
-            ) {
+            val valid = current.isNotEmpty() &&
+                FormatsUtil.isValidBitcoinAddress(current)
+            if (!ZebraStripedAddress.needsRepaint(it, valid)) {
                 return@addTextChangedListener
             }
-            val host = context ?: return@addTextChangedListener
-            val cursor = fragmentSpendBinding.btcAddress.selectionStart
-            stripingToField = true
-            fragmentSpendBinding.btcAddress.setText(
-                ZebraStripedAddress.stripe(host, current)
-            )
-            if (cursor >= 0) {
-                fragmentSpendBinding.btcAddress.setSelection(
-                    cursor.coerceAtMost(current.length)
+            // A valid address needs the theme to stripe; clearing
+            // leftover spans on a now-invalid field does not.
+            val painted = if (valid) {
+                val host = context ?: return@addTextChangedListener
+                ZebraStripedAddress.paintField(
+                    host, current, true,
+                    fragmentSpendBinding.btcAddress.selectionStart,
+                )
+            } else {
+                ZebraStripedAddress.paintField(
+                    current, false,
+                    fragmentSpendBinding.btcAddress.selectionStart,
                 )
             }
-            stripingToField = false
+            stripingToField = true
+            try {
+                fragmentSpendBinding.btcAddress.setText(painted.text)
+                if (painted.cursor >= 0) {
+                    fragmentSpendBinding.btcAddress.setSelection(painted.cursor)
+                }
+            } finally {
+                stripingToField = false
+            }
         }
     }
 
@@ -1719,10 +1730,9 @@ class SendFragment : Fragment() {
         } else {
             reveal.text = ZebraStripedAddress.stripe(ctx, address)
             view.setOnClickListener {
-                reveal.visibility =
-                    if (reveal.visibility == View.VISIBLE) View.GONE
-                    else View.VISIBLE
-                reveal.announceForAccessibility(address)
+                val opening = reveal.visibility != View.VISIBLE
+                reveal.visibility = if (opening) View.VISIBLE else View.GONE
+                if (opening) reveal.announceForAccessibility(address)
             }
             // a ripple so the row reads as tappable, not accidental
             val ripple = TypedValue()

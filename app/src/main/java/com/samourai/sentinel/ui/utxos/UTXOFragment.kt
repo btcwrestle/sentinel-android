@@ -234,7 +234,7 @@ class UTXOFragment : Fragment(), ActionMode.Callback {
                 // ride a recycled row. The click hands utxo.idx to the
                 // details screen, not the row text - unchanged.
                 holder.address.text = ZebraStripedAddress.stripe(
-                    holder.address.context, utxo.addr.toString()
+                    holder.address.context, utxo.addr.orEmpty()
                 )
                 val row = labelFor(utxo)
                 val marked = CoinLabel.isMarked(row?.badbank ?: 0, utxo.pubKey)
