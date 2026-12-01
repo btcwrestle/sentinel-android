@@ -19,10 +19,12 @@ below fails the build, so a new first-party or third-party site cannot
 land quietly.
 
 #585: outside kmp-tor's own classes, any dex reference to Tor's
-TorEvent$NOTICE / TorEvent$WARN event objects fails the build, allowlist
-or not. Those observers are debug-only (#581/#564: release logcat carries
-no Tor lines), so a release reference means the BuildConfig.DEBUG gate
-was removed or bypassed.
+TorEvent log-level objects (ERR, WARN, NOTICE, INFO, DEBUG) fails the
+build, allowlist or not, as does a call to TorEvent.entries / valueOf /
+valueOfOrNull (which register the same observers without naming a
+level). Those observers are debug-only (#581/#564: release logcat
+carries no Tor lines), so a release reference means the
+BuildConfig.DEBUG gate was removed or bypassed.
 
   python3 scripts/check-release-dex.py APK MAPPING [APK MAPPING...]
   python3 scripts/check-release-dex.py --self-test
@@ -297,12 +299,19 @@ SGET = re.compile(
     r"sget(?:-object|-boolean|-byte|-char|-short|-wide)?\s+\S+,\s+L([^;]+);\.(out|err):"
 )
 
-# #585: any dex opcode naming Tor's NOTICE/WARN event objects. The
+# #585: any dex opcode naming a Tor log-level event object. The
 # class descriptors appear in sget-object INSTANCE reads, const-class,
-# new-instance and invoke receiver positions alike.
+# new-instance and invoke receiver positions alike. entries/valueOf
+# (L1) subscribe without naming a level; ERR/INFO/DEBUG (L2) are the
+# other Tor log events.
 TOR_EVENT_REF = re.compile(
-    r"Lio/matthewnelson/kmp/tor/runtime/core/TorEvent\$(NOTICE|WARN);"
+    r"Lio/matthewnelson/kmp/tor/runtime/core/TorEvent\$(ERR|WARN|NOTICE|INFO|DEBUG);"
 )
+TOR_EVENT_LOOKUP_OWNERS = {
+    "io/matthewnelson/kmp/tor/runtime/core/TorEvent",
+    "io/matthewnelson/kmp/tor/runtime/core/TorEvent$Companion",
+}
+TOR_EVENT_LOOKUP_NAMES = {"entries", "valueOf", "valueOfOrNull"}
 
 
 def method_hits(text: str, cls: str | None = None) -> list[str]:
@@ -312,15 +321,20 @@ def method_hits(text: str, cls: str | None = None) -> list[str]:
             hits.append("System." + field)
         elif owner == "java/io/FileDescriptor" and field in {"out", "err"}:
             hits.append("FileDescriptor." + field)
-    # #585: a release build must not reference Tor's NOTICE/WARN event
-    # objects. SentinelTorManager registers those observers behind
-    # BuildConfig.DEBUG, so R8 strips them from release bytecode; a
-    # surviving reference means the debug gate was taken out or a
-    # new call site appeared. Allowed only in kmp-tor's own classes.
-    if cls is not None and not cls.startswith("io.matthewnelson.kmp.tor."):
+    # #585: a release build must not reference Tor log-level event
+    # objects, or look them up by name via entries/valueOf. SentinelTorManager
+    # registers those observers behind BuildConfig.DEBUG, so R8 strips
+    # them from release bytecode; a surviving reference means the debug
+    # gate was taken out or a new call site appeared. Allowed only in
+    # kmp-tor's own classes.
+    app_tor = cls is not None and not cls.startswith("io.matthewnelson.kmp.tor.")
+    if app_tor:
         for event in TOR_EVENT_REF.findall(text):
             hits.append("TorEvent." + event)
     for owner, name in INVOKE.findall(text):
+        if app_tor and owner in TOR_EVENT_LOOKUP_OWNERS and name in TOR_EVENT_LOOKUP_NAMES:
+            hits.append("TorEvent." + name)
+            continue
         if owner == "java/io/PrintStream":
             hits.append("PrintStream." + name)
         elif name.startswith("printStackTrace"):
@@ -531,7 +545,7 @@ def evaluate(found: dict[str, set[str]]) -> list[str]:
     for cls in sorted(found):
         tor_refs = sorted(k for k in found[cls] if k.startswith("TorEvent."))
         if tor_refs:
-            # #585: the NOTICE/WARN tripwire. Not allowlistable: a
+            # #585: the TorEvent tripwire. Not allowlistable: a
             # release build that registers a Tor log observer failed
             # the review that kept Tor lines off logcat (#564/#581).
             errors.append(f"{cls}: {' and '.join(tor_refs)} reference in release dex")
@@ -668,6 +682,7 @@ class WrappedOut {
         _, renamed_errs = scan_apk(renamed_apk, renamed_map)
         if not any("NOPLoggerFactory" in err for err in renamed_errs):
             sys.stderr.write(f"renamed non-NOP binder was not rejected: {renamed_errs}\n")
+            return 1
         second = Path(tmp) / "classes2.apk"
         with zipfile.ZipFile(second, "w") as zf:
             zf.write(quiet_out / "classes.dex", "classes.dex")
@@ -687,6 +702,17 @@ class WrappedOut {
             "public class TorEvent {\n"
             "  public static final class NOTICE { public static final NOTICE INSTANCE = new NOTICE(); }\n"
             "  public static final class WARN { public static final WARN INSTANCE = new WARN(); }\n"
+            "  public static final class ERR { public static final ERR INSTANCE = new ERR(); }\n"
+            "  public static final class INFO { public static final INFO INSTANCE = new INFO(); }\n"
+            "  public static final class DEBUG { public static final DEBUG INSTANCE = new DEBUG(); }\n"
+            "  public static final class Companion {\n"
+            "    public static final Companion INSTANCE = new Companion();\n"
+            "    public java.util.List entries() { return java.util.Collections.emptyList(); }\n"
+            "    public Object valueOf(String name) { return null; }\n"
+            "    public Object valueOfOrNull(String name) { return null; }\n"
+            "  }\n"
+            "  public static java.util.List entries() { return Companion.INSTANCE.entries(); }\n"
+            "  public static Object valueOf(String name) { return Companion.INSTANCE.valueOf(name); }\n"
             "}\n"
         )
         gate_src = Path(tmp) / "TorGateSample.java"
@@ -698,20 +724,51 @@ class WrappedOut {
             "  public static Object warn() { return TorEvent.WARN.INSTANCE; }\n"
             "}\n"
         )
+        level_src = Path(tmp) / "TorLevelSample.java"
+        level_src.write_text(
+            "package com.samourai.sentinel.tor;\n"
+            "import io.matthewnelson.kmp.tor.runtime.core.TorEvent;\n"
+            "public class TorLevelSample {\n"
+            "  public static Object err() { return TorEvent.ERR.INSTANCE; }\n"
+            "  public static Object info() { return TorEvent.INFO.INSTANCE; }\n"
+            "  public static Object debug() { return TorEvent.DEBUG.INSTANCE; }\n"
+            "}\n"
+        )
+        lookup_src = Path(tmp) / "TorLookupSample.java"
+        lookup_src.write_text(
+            "package com.samourai.sentinel.tor;\n"
+            "import io.matthewnelson.kmp.tor.runtime.core.TorEvent;\n"
+            "public class TorLookupSample {\n"
+            "  public static Object all() { return TorEvent.Companion.INSTANCE.entries(); }\n"
+            "  public static Object named() { return TorEvent.Companion.INSTANCE.valueOf(\"WARN\"); }\n"
+            "  public static Object maybe() { return TorEvent.Companion.INSTANCE.valueOfOrNull(\"NOTICE\"); }\n"
+            "  public static Object entriesStatic() { return TorEvent.entries(); }\n"
+            "  public static Object valueOfStatic() { return TorEvent.valueOf(\"WARN\"); }\n"
+            "}\n"
+        )
         subprocess.run(
-            [javac, "--release", "8", "-d", tmp, str(stub_dir / "TorEvent.java"), str(gate_src)],
+            [javac, "--release", "8", "-d", tmp, str(stub_dir / "TorEvent.java"),
+             str(gate_src), str(level_src), str(lookup_src)],
             check=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
+        tor_core = Path(tmp) / "io" / "matthewnelson" / "kmp" / "tor" / "runtime" / "core"
+        tor_app = Path(tmp) / "com" / "samourai" / "sentinel" / "tor"
         tor_out = Path(tmp) / "torgate"
         tor_out.mkdir()
         subprocess.run(
             [str(d8), "--min-api", "24", "--output", str(tor_out),
-             str(Path(tmp) / "com" / "samourai" / "sentinel" / "tor" / "TorGateSample.class"),
-             str(Path(tmp) / "io" / "matthewnelson" / "kmp" / "tor" / "runtime" / "core" / "TorEvent$NOTICE.class"),
-             str(Path(tmp) / "io" / "matthewnelson" / "kmp" / "tor" / "runtime" / "core" / "TorEvent$WARN.class"),
-             str(Path(tmp) / "io" / "matthewnelson" / "kmp" / "tor" / "runtime" / "core" / "TorEvent.class")],
+             str(tor_app / "TorGateSample.class"),
+             str(tor_app / "TorLevelSample.class"),
+             str(tor_app / "TorLookupSample.class"),
+             str(tor_core / "TorEvent$NOTICE.class"),
+             str(tor_core / "TorEvent$WARN.class"),
+             str(tor_core / "TorEvent$ERR.class"),
+             str(tor_core / "TorEvent$INFO.class"),
+             str(tor_core / "TorEvent$DEBUG.class"),
+             str(tor_core / "TorEvent$Companion.class"),
+             str(tor_core / "TorEvent.class")],
             check=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -722,11 +779,27 @@ class WrappedOut {
         }:
             sys.stderr.write(f"TorEvent reference was not flagged: {tor_found}\n")
             return 1
+        if set(tor_found.get("com.samourai.sentinel.tor.TorLevelSample", set())) != {
+            "TorEvent.ERR", "TorEvent.INFO", "TorEvent.DEBUG"
+        }:
+            sys.stderr.write(f"TorEvent ERR/INFO/DEBUG reference was not flagged: {tor_found}\n")
+            return 1
+        lookup_hits = tor_found.get("com.samourai.sentinel.tor.TorLookupSample", set())
+        if not {"TorEvent.entries", "TorEvent.valueOf", "TorEvent.valueOfOrNull"} <= lookup_hits:
+            sys.stderr.write(f"TorEvent entries/valueOf reference was not flagged: {tor_found}\n")
+            return 1
         if any(cls.startswith("io.matthewnelson.kmp.tor.") for cls in tor_found):
             sys.stderr.write(f"kmp-tor's own TorEvent refs were flagged: {tor_found}\n")
             return 1
-        if not any("TorGateSample" in err for err in evaluate(tor_found)):
-            sys.stderr.write(f"TorEvent tripwire did not reject TorGateSample: {evaluate(tor_found)}\n")
+        rejected_tor = evaluate(tor_found)
+        if not any("TorGateSample" in err for err in rejected_tor):
+            sys.stderr.write(f"TorEvent tripwire did not reject TorGateSample: {rejected_tor}\n")
+            return 1
+        if not any("TorLevelSample" in err for err in rejected_tor):
+            sys.stderr.write(f"TorEvent tripwire did not reject TorLevelSample: {rejected_tor}\n")
+            return 1
+        if not any("TorLookupSample" in err for err in rejected_tor):
+            sys.stderr.write(f"TorEvent tripwire did not reject TorLookupSample: {rejected_tor}\n")
             return 1
     needed = {
         "DexGateSample": {"PrintStream.println", "PrintStream.printf", "printStackTrace", "android.util.Log.e", "java.util.logging.Logger.info", "Runtime.exec"},
@@ -753,7 +826,7 @@ class WrappedOut {
         "dex self-test ok: PrintStream, Log, JUL, Runtime.exec, J2 write, J3 printf, "
         "PrintWriter System.out, OutputStream System.err, Appendable, FileDescriptor.err, "
         "classes2.dex, zero-dex, a non-NOP binder, a renamed non-NOP binder and an app "
-        "TorEvent NOTICE/WARN reference were flagged"
+        "TorEvent NOTICE/WARN reference, ERR/INFO/DEBUG levels and entries/valueOf were flagged"
     )
     return 0
 
