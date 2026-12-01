@@ -38,21 +38,30 @@ object LogRedaction {
      * A newline (plus any following indentation) inside a run of
      * base58/base32/hex characters only ever wraps a secret that
      * did not fit the line: loggers indent continuation lines.
+     * Lookarounds leave neighbouring characters in place, and every
+     * common line-break form is treated the same, including CRLF.
+     * The match itself still contains the break; joinWrapped() is
+     * what removes it, and only for a second pass that looks for a
+     * secret the unjoined text could not see.
      * #568.
      */
-    private val WRAPPED_SECRET = Regex("([0-9A-Za-z])\\n[ \\t]*([0-9A-Za-z])")
+    private val WRAPPED_SECRET = Regex(
+        "(?<=[0-9A-Za-z])[ \\t]*(?:\\r\\n|[\\n\\r\\u2028\\u2029\\u0085])[ \\t]*(?=[0-9A-Za-z])",
+    )
+
+    private fun stripInvisible(message: String): String = message.replace(ZERO_WIDTH, "")
+
+    private fun joinWrapped(message: String): String = message.replace(WRAPPED_SECRET, "")
 
     /**
-     * One level of normalization before the rules run: a secret
-     * split across lines is joined, and zero-width characters are
-     * dropped, so the shape-based rules see the full secret. The
-     * result keeps the line structure the caller wants to read.
+     * A joined copy used to detect a secret split across lines.
+     * redact() does not return this copy unless the joined text
+     * masks something the unjoined text missed, so a newline that
+     * is also a word boundary for HEX_64, addresses, XPUB,
+     * PAYMENT_CODE or at= is kept.
      * #568.
      */
-    private fun normalize(message: String): String =
-        message
-            .replace(ZERO_WIDTH, "")
-            .replace(WRAPPED_SECRET) { it.groupValues[1] + it.groupValues[2] }
+    private fun normalize(message: String): String = joinWrapped(stripInvisible(message))
 
     /**
      * Onion service hostnames: version-2 hosts are 16 chars,
@@ -157,18 +166,32 @@ object LogRedaction {
      */
     private val PAYMENT_CODE = Regex("\\b[Pp][Mm]8[Tt][1-9A-HJ-NP-Za-km-z]{80,}")
 
-    internal fun containsPaymentCode(value: String): Boolean =
-        PAYMENT_CODE.containsMatchIn(normalize(value))
+    internal fun containsPaymentCode(value: String): Boolean {
+        val stripped = stripInvisible(value)
+        if (PAYMENT_CODE.containsMatchIn(stripped)) return true
+        val joined = joinWrapped(stripped)
+        return joined != stripped && PAYMENT_CODE.containsMatchIn(joined)
+    }
 
     /**
-     * Applies every rule, in order, to one log line. The line is
-     * normalized first (#568): zero-width characters dropped,
-     * newline-wrapped secrets joined, so a secret split across
-     * lines or padded with U+200B does not slip through the
-     * shape rules.
+     * Applies every rule, in order, to one log line. Zero-width
+     * characters are dropped first so a secret padded with U+200B
+     * does not slip through (#568). The unjoined text is then the
+     * floor: a txid, address, xpub, payment code or at= token at a
+     * line boundary stays masked because `\\b` still sees the
+     * newline. A second pass on a joined copy catches a secret that
+     * was split across lines; that joined result is used only when
+     * it masks something the first pass missed.
      */
     fun redact(message: String): String {
-        val line = normalize(message)
+        val first = rules(stripInvisible(message))
+        val joined = joinWrapped(first)
+        if (joined == first) return first
+        val second = rules(joined)
+        return if (second == joined) first else second
+    }
+
+    private fun rules(line: String): String {
         return line
             .replace(ONION_HOST, "ONION_REDACTED")
             .replace(HEX_64, "HEX_REDACTED")
