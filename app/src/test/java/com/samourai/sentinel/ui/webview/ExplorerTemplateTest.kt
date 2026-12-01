@@ -97,6 +97,12 @@ class ExplorerTemplateTest {
         // The placeholder-in-host refusal still sees the host.
         assertTrue(rejected("https:{txid}"))
         assertTrue(rejected("https:{txid}.example/tx/{txid}"))
+
+        // Extra edge cases on top of #605: an uppercase scheme, a
+        // single slash with a non-ASCII host, and userinfo without `//`.
+        assertTrue(rejected("HTTPS:fa\u00df.de/tx/{txid}"))
+        assertTrue(rejected("https:/fa\u00df.de/tx/{txid}"))
+        assertTrue(rejected("https:user@api.example/tx/{txid}"))
     }
 
     @Test
