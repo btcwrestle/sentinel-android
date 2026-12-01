@@ -464,6 +464,9 @@ class RescanExpiredTokenTest {
         PubKeyRescanner.rescan(activity, SIX_KEYS.take(1), emptyList(), 0, 0L)
         waitUntil { !dialogShowing() }
         assertFalse(dialogShowing())
+        // The finally block dismisses on Main first; the Error reaches
+        // apiScope's handler afterwards, on an IO thread. Wait for it.
+        waitUntil { logs.any { "simulated rescan failure" in it } }
         assertTrue(
             "the Error must reach the scope, not be swallowed",
             logs.any { "simulated rescan failure" in it },
