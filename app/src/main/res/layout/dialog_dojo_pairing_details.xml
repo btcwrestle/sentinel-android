@@ -1,7 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!--
+  The whole body scrolls, and the lead-in message lives here rather than on
+  the builder. An AlertDialog with both setMessage and setView has two
+  middle panels, so AlertDialogLayout falls back to a plain LinearLayout
+  measure and a tall body (the signer section) pushes Pair / Don't pair
+  off the bottom of the screen. With one scrolling middle panel the
+  buttons are measured first and always stay on screen.
+-->
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/dojoPairingScroll"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:fillViewport="false"
+    android:scrollbarStyle="outsideOverlay"
+    android:scrollbars="vertical">
+
+<LinearLayout
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
@@ -9,13 +25,23 @@
     android:paddingTop="8dp"
     android:paddingBottom="16dp">
 
+    <TextView
+        android:id="@+id/dojoPairingMessage"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        style="?attr/materialAlertDialogBodyTextStyle"
+        android:layout_marginBottom="12dp"
+        android:importantForAccessibility="yes"
+        tools:text="@string/dojo_pairing_confirm_message" />
+
     <!--
       #256: the PRE-PAIR confirmation dialog's detail view, carried by
-      MaterialAlertDialogBuilder.setView (title + lead-in message stay on
-      the builder). Grey 12sp labels over white 13sp values, values
+      MaterialAlertDialogBuilder.setView. The title stays on the builder; the
+      lead-in message is the first view above, in the dialog's message style.
+      Grey 12sp labels over white 13sp values, values
       wrapped - the fragment_dojo_credentials_bottomsheet row idiom - so
       long onion URLs never bleed into neighboring rows. The directory
-      header and the jurisdiction/version/explorer rows default hidden:
+      header and the jurisdiction/network/explorer rows default hidden:
       code shows a row only when it carries real data (absent means
       absent, never a placeholder); the URL row is the one guarantee
       (validate) and defaults visible.
@@ -46,30 +72,14 @@
             android:textSize="16sp"
             android:textStyle="bold"
             tools:text="Community Dojo" />
-
-        <!-- The directory's name and flag are not signed. -->
-        <TextView
-            android:id="@+id/dojoPairingDirectoryChip"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
-            android:background="@drawable/signer_unverified_chip"
-            android:fontFamily="sans-serif-medium"
-            android:letterSpacing="0.04"
-            android:paddingHorizontal="6dp"
-            android:paddingVertical="3dp"
-            android:text="@string/signer_unverified_chip"
-            android:textAllCaps="true"
-            android:textColor="#9A9A9A"
-            android:textSize="10sp" />
     </LinearLayout>
 
+    <!-- What the signature covers, and which rows come from the listing. -->
     <TextView
         android:id="@+id/dojoPairingDirectoryCaption"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
-        android:text="@string/dojo_pairing_directory_not_signed"
         android:textColor="#9A9A9A"
         android:textSize="12sp"
         android:visibility="gone"
@@ -149,31 +159,6 @@
             android:textColor="@color/white"
             android:textSize="13sp"
             tools:text="http://abcdef123456.onion/v2" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:id="@+id/dojoPairingVersionRow"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:orientation="vertical"
-        android:visibility="gone"
-        tools:visibility="visible">
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/dojo_pairing_row_version"
-            android:textColor="#9A9A9A"
-            android:textSize="12sp" />
-
-        <TextView
-            android:id="@+id/dojoPairingVersionValue"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textColor="@color/white"
-            android:textSize="13sp"
-            tools:text="1.19.1" />
     </LinearLayout>
 
     <LinearLayout
@@ -285,20 +270,47 @@
             android:textSize="12sp"
             tools:text="PM8T JUJH kfdj kb5g 5XaJ uvnC 63rU z7LX" />
 
-        <TextView
-            android:id="@+id/dojoPairingSignerLink"
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:id="@+id/dojoPairingSignerLinkRow"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:background="?attr/selectableItemBackground"
-            android:drawablePadding="6dp"
-            android:fontFamily="sans-serif-medium"
             android:gravity="center_vertical"
-            android:text="@string/paynym_view_link"
-            android:textColor="@color/green_ui_2"
-            android:textSize="14sp"
-            app:drawableEndCompat="@drawable/ic_open_in_new_16"
-            app:drawableTint="@color/green_ui_2" />
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/dojoPairingSignerLink"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="?attr/selectableItemBackground"
+                android:drawablePadding="6dp"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center_vertical"
+                android:text="@string/paynym_view_link"
+                android:textColor="@color/paynym_link_color_state_list"
+                android:textSize="14sp"
+                app:drawableEndCompat="@drawable/ic_open_in_new_16"
+                app:drawableTint="@color/paynym_link_color_state_list" />
+
+            <ProgressBar
+                android:id="@+id/dojoPairingSignerLinkProgress"
+                style="?android:attr/progressBarStyleSmall"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:layout_marginStart="8dp"
+                android:contentDescription="@string/paynym_view_looking_up"
+                android:indeterminate="true"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/dojoPairingSignerLinkError"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:textColor="#CFCFCF"
+            android:textSize="12sp"
+            android:visibility="gone" />
 
         <!-- Another listing in the list uses this name with a different signer. -->
         <LinearLayout
@@ -332,3 +344,5 @@
     </LinearLayout>
 
 </LinearLayout>
+
+</androidx.core.widget.NestedScrollView>
