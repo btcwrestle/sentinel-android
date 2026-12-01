@@ -17,6 +17,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.View.GONE
 import android.view.View.VISIBLE
+import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -1522,14 +1523,14 @@ class SendFragment : Fragment() {
      * pure pagination splits them at Sparrow's caps (8 inputs / 6
      * outputs) with one aggregate per overflowing side. The fee rides
      * the outputs side as its own last branch, Sparrow's shape. The
-     * shorter column is padded with invisible placeholder rows so both
-     * columns and the canvas share one row geometry - the same trick
-     * as Sparrow's invisible padding UTXOs.
+     * two columns and the canvas share one height, and each side lays
+     * its own real rows in equal vertical bands, so a lone row still
+     * centers mid-card and an odd-count side gets a straight middle
+     * arm.
      *
-     * QA #666: the padding splits half above, half below, so a lone
-     * row centers mid-card; row values follow the wallet's display
-     * selection (BTC / sats / masked), street mode masking everything -
-     * the spoken list reads the same masked strings, so TalkBack masks
+     * QA #666: row values follow the wallet's display selection
+     * (BTC / sats / masked), street mode masking everything - the
+     * spoken list reads the same masked strings, so TalkBack masks
      * with the pixels; and the fee branch's curve paints amber on the
      * canvas while the high-fee warning fires.
      *
@@ -1551,6 +1552,7 @@ class SendFragment : Fragment() {
         footer.text = ""
         links.setSlots(emptyList(), emptyList(), 0L)
         if (diagram == null) {
+            sheet.txDiagramBody.minimumHeight = 0
             sheet.txDiagramCard.visibility = View.GONE
             sheet.txDiagramCard.contentDescription = null
             return
@@ -1560,8 +1562,6 @@ class SendFragment : Fragment() {
         val zebra = ContextCompat.getColor(ctx, R.color.md_grey_500)
         val amber = ContextCompat.getColor(ctx, R.color.md_amber_500)
         val spoken = mutableListOf<String>()
-        val inputSlots = mutableListOf<Long?>()
-        val outputSlots = mutableListOf<Long?>()
 
         page.inputs.rows.forEachIndexed { index, row ->
             val name = rowDisplayName(ctx, row)
@@ -1570,7 +1570,6 @@ class SendFragment : Fragment() {
             inputsColumn.addView(
                 diagramRow(ctx, inputsColumn, name, value, zebra, index % 2 == 1)
             )
-            inputSlots += row.sats
         }
         if (page.inputs.moreCount > 0) {
             val name = ctx.getString(R.string.send_tx_diagram_more, page.inputs.moreCount)
@@ -1582,7 +1581,6 @@ class SendFragment : Fragment() {
                     page.inputs.rows.size % 2 == 1,
                 )
             )
-            inputSlots += page.inputs.moreSats
         }
 
         page.outputs.rows.forEachIndexed { index, row ->
@@ -1604,7 +1602,6 @@ class SendFragment : Fragment() {
                     },
                 )
             )
-            outputSlots += row.sats
         }
         if (page.outputs.moreCount > 0) {
             val name = ctx.getString(R.string.send_tx_diagram_more, page.outputs.moreCount)
@@ -1616,7 +1613,6 @@ class SendFragment : Fragment() {
                     page.outputs.rows.size % 2 == 1,
                 )
             )
-            outputSlots += page.outputs.moreSats
         }
         val feeName = ctx.getString(R.string.send_tx_diagram_fee)
         val feeValue = satsText(page.feeSats)
@@ -1630,45 +1626,24 @@ class SendFragment : Fragment() {
                 iconRes = R.drawable.ic_tx_fee_24dp,
             )
         )
-        outputSlots += page.feeSats
 
-        // QA #666 item 2, #672: the shorter side spreads its real rows
-        // evenly down the card - distributeSlots interleaves the
-        // invisible padding so each real row lands near Sparrow's
-        // k/(m+1) mark instead of bunched mid-card, and a lone row
-        // still sits mid-card. Same slot count, same shared
-        // centerline, same one row geometry; the canvas paints
-        // nothing for the padded slots.
-        val rowCount = maxOf(inputSlots.size, outputSlots.size)
-
-        fun padSide(side: LinearLayout, slots: MutableList<Long?>) {
-            if (slots.size >= rowCount) return
-            val distributed = distributeSlots(slots, rowCount)
-            distributed.forEachIndexed { slot, sats ->
-                if (sats == null) {
-                    side.addView(placeholderRow(ctx, side), slot)
-                }
-            }
-            slots.clear()
-            slots.addAll(distributed)
-        }
-        padSide(inputsColumn, inputSlots)
-        padSide(outputsColumn, outputSlots)
-
-        // QA #666 item 5: the fee branch is the last real output slot,
-        // wherever the centering padding put it - paint it amber on the
-        // canvas while the high-fee warning fires. The dot radius stays
-        // the size encoding either way.
+        // #701: each side keeps only its real rows. The two columns
+        // and the links canvas share the taller side's height, and
+        // every real row on a side sits in an equal vertical band, so
+        // row k of m is centered at (k + 0.5) / m - the same geometry
+        // TxDiagramLinks already paints. An odd-count side (3 outputs
+        // beside 8 inputs) gets a straight middle arm. The fee is
+        // the last output slot; highlight it while the high-fee
+        // warning fires. The dot radius stays the size encoding
+        // either way.
+        val slots = linkSlotsFor(page)
         links.setSlots(
-            inputSlots.toList(),
-            outputSlots.toList(),
-            inputSlots.filterNotNull().sum(),
-            highlightSlot = if (page.feeIsHigh) {
-                outputSlots.indexOfLast { it != null }
-            } else {
-                -1
-            },
+            slots.inputs,
+            slots.outputs,
+            slots.totalSats,
+            highlightSlot = slots.highlightSlot,
         )
+        layoutDiagramColumns()
 
         // #644 slice 3: the footer carries the card's closing notes -
         // the high-fee warning and the no-change line, newline-joined
@@ -1693,8 +1668,8 @@ class SendFragment : Fragment() {
     /**
      * One painted row. [iconRes] rides the leading icon slot - the
      * change marker or the fee hand. QA #666 item 3: null leaves the
-     * slot INVISIBLE - the 16dp stays reserved, so every row (and the
-     * invisible placeholders) shares one geometry.
+     * slot INVISIBLE - the 16dp stays reserved, so every row shares
+     * one geometry.
      */
     private fun diagramRow(
         ctx: Context,
@@ -1733,6 +1708,10 @@ class SendFragment : Fragment() {
                 val opening = reveal.visibility != View.VISIBLE
                 reveal.visibility = if (opening) View.VISIBLE else View.GONE
                 if (opening) reveal.announceForAccessibility(address)
+                // Re-band both columns so a revealed address can grow
+                // the card instead of clipping, and the arms stay on
+                // the new (k + 0.5) / m centers.
+                layoutDiagramColumns()
             }
             // a ripple so the row reads as tappable, not accidental
             val ripple = TypedValue()
@@ -1748,12 +1727,134 @@ class SendFragment : Fragment() {
     }
 
     /**
-     * An invisible placeholder row. A single space of text keeps the
-     * one-line metrics of a real row; INVISIBLE keeps the space
-     * without drawing anything.
+     * #701: share one height across the two side columns and the
+     * links canvas, then give every real row an equal vertical band
+     * (layout_height 0dp, weight 1, gravity center_vertical) so its
+     * center is at (k + 0.5) / m of that height.
+     *
+     * The host is wrap_content. Once the column width is known, the
+     * body minHeight is [diagramBodyHeight] - count times the tallest
+     * measured row on that side - so a tap-to-reveal address on the
+     * shorter side grows the card instead of clipping. Before the
+     * first layout (width still 0) the taller-by-count side stays
+     * wrap_content and the shorter side stretches to it, then this
+     * runs again on post.
      */
-    private fun placeholderRow(ctx: Context, container: ViewGroup): View =
-        diagramRow(ctx, container, " ", " ", 0, false).also { it.visibility = View.INVISIBLE }
+    private var diagramColumnLayoutPosted = false
+
+    private fun layoutDiagramColumns() {
+        if (_fragmentSpendBinding == null) return
+        val sheet = fragmentSpendBinding.fragmentBroadcastTx
+        val body = sheet.txDiagramBody
+        if (sheet.txDiagramCard.visibility != View.VISIBLE) {
+            body.minimumHeight = 0
+            return
+        }
+        val inputs = sheet.txDiagramInputs
+        val outputs = sheet.txDiagramOutputs
+        val links = sheet.txDiagramLinks
+        val columnWidth = diagramColumnWidthPx(body, links)
+        if (columnWidth <= 0) {
+            layoutDiagramColumnsHeuristic(inputs, outputs)
+            if (!diagramColumnLayoutPosted) {
+                diagramColumnLayoutPosted = true
+                body.post {
+                    diagramColumnLayoutPosted = false
+                    if (_fragmentSpendBinding == null) return@post
+                    if (diagramColumnWidthPx(
+                            fragmentSpendBinding.fragmentBroadcastTx.txDiagramBody,
+                            fragmentSpendBinding.fragmentBroadcastTx.txDiagramLinks,
+                        ) > 0
+                    ) {
+                        layoutDiagramColumns()
+                    }
+                }
+            }
+            return
+        }
+        body.minimumHeight = diagramBodyHeight(
+            desiredRowHeights(inputs, columnWidth),
+            desiredRowHeights(outputs, columnWidth),
+        )
+        stretchDiagramColumn(inputs)
+        stretchDiagramColumn(outputs)
+        (links.layoutParams as LinearLayout.LayoutParams).height =
+            LinearLayout.LayoutParams.MATCH_PARENT
+        body.requestLayout()
+    }
+
+    /**
+     * First-layout fallback: the taller-by-count side wraps to its
+     * rows, the shorter side (and the links canvas) match that
+     * height. Equal counts both wrap, so the host cannot collapse
+     * to 0dp.
+     */
+    private fun layoutDiagramColumnsHeuristic(
+        inputs: LinearLayout,
+        outputs: LinearLayout,
+    ) {
+        when {
+            inputs.childCount > outputs.childCount -> {
+                wrapDiagramColumn(inputs)
+                stretchDiagramColumn(outputs)
+            }
+            outputs.childCount > inputs.childCount -> {
+                wrapDiagramColumn(outputs)
+                stretchDiagramColumn(inputs)
+            }
+            else -> {
+                wrapDiagramColumn(inputs)
+                wrapDiagramColumn(outputs)
+            }
+        }
+    }
+
+    private fun diagramColumnWidthPx(body: LinearLayout, links: View): Int {
+        val bodyWidth = body.width - body.paddingStart - body.paddingEnd
+        if (bodyWidth <= 0) return 0
+        val linksWidth = when {
+            links.width > 0 -> links.width
+            links.layoutParams.width > 0 -> links.layoutParams.width
+            else -> resources.getDimensionPixelSize(R.dimen.tx_diagram_links_width)
+        }
+        return ((bodyWidth - linksWidth) / 2).coerceAtLeast(0)
+    }
+
+    private fun desiredRowHeights(column: LinearLayout, columnWidth: Int): List<Int> {
+        val widthSpec = View.MeasureSpec.makeMeasureSpec(columnWidth, View.MeasureSpec.EXACTLY)
+        val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        return (0 until column.childCount).map { index ->
+            val row = column.getChildAt(index)
+            row.measure(widthSpec, heightSpec)
+            row.measuredHeight
+        }
+    }
+
+    private fun stretchDiagramColumn(column: LinearLayout) {
+        (column.layoutParams as LinearLayout.LayoutParams).height =
+            LinearLayout.LayoutParams.MATCH_PARENT
+        for (index in 0 until column.childCount) {
+            val row = column.getChildAt(index)
+            row.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f,
+            )
+            (row as? LinearLayout)?.gravity = Gravity.CENTER_VERTICAL
+        }
+    }
+
+    private fun wrapDiagramColumn(column: LinearLayout) {
+        (column.layoutParams as LinearLayout.LayoutParams).height =
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        for (index in 0 until column.childCount) {
+            val row = column.getChildAt(index)
+            row.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+    }
 
     private fun rowDisplayName(ctx: Context, row: TxDiagramRow): String = when (row.kind) {
         TxDiagramRow.Kind.INPUT ->

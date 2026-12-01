@@ -20,12 +20,11 @@ import com.samourai.sentinel.R
  * transaction at a glance.
  *
  * Slots are data, not views: [setSlots] takes the sats of each painted
- * row, in paint order, with null for an invisible padding slot - the
- * same trick as Sparrow's InvisibleBlockTransactionHashIndex, so the
- * shorter side can be padded to the taller side's row count and both
- * columns share one row geometry. A null slot draws neither curve nor
- * circle. The screen owns row heights; this view assumes uniform
- * slots, so row i's center sits at (i + 0.5) / count of its height.
+ * row, in paint order, one list per side. Each side fans across its
+ * own count, so row i's center sits at (i + 0.5) / count of this
+ * view's height - an odd-count side gets a straight middle arm. The
+ * screen lays the two columns out the same way, with no invisible
+ * placeholder rows.
  *
  * QA #666 item 5: [setSlots]'s [highlightSlot] is the one output slot
  * - the fee branch, while the high-fee warning fires - whose curve and
@@ -42,8 +41,8 @@ internal class TxDiagramLinks @JvmOverloads constructor(
     attrs: AttributeSet? = null,
 ) : View(context, attrs) {
 
-    private var inputSlots: List<Long?> = emptyList()
-    private var outputSlots: List<Long?> = emptyList()
+    private var inputSlots: List<Long> = emptyList()
+    private var outputSlots: List<Long> = emptyList()
     private var totalSats: Long = 0L
 
     /** QA #666 item 5: the amber slot, or -1 when none paints. */
@@ -88,7 +87,7 @@ internal class TxDiagramLinks @JvmOverloads constructor(
     }
 
     /**
-     * Slot sats in paint order, [null] for an invisible padding slot.
+     * Slot sats in paint order, one list per side, no padding slots.
      * The fee rides the output side (Sparrow's fee is the last output
      * branch); the aggregate "N more..." row rides whichever side it
      * summarizes. [highlightSlot] is the one output slot that paints
@@ -97,8 +96,8 @@ internal class TxDiagramLinks @JvmOverloads constructor(
      * itself.
      */
     fun setSlots(
-        inputs: List<Long?>,
-        outputs: List<Long?>,
+        inputs: List<Long>,
+        outputs: List<Long>,
         totalSats: Long,
         highlightSlot: Int = -1,
     ) {
@@ -119,7 +118,6 @@ internal class TxDiagramLinks @JvmOverloads constructor(
         // Inputs: left edge in to the axis, circle at the curve's start.
         val inputCount = inputSlots.size
         inputSlots.forEachIndexed { index, sats ->
-            if (sats == null) return@forEachIndexed
             val radius = circleRadius(sats)
             val y = rowCenter(index, inputCount)
             val startX = radius
@@ -132,7 +130,6 @@ internal class TxDiagramLinks @JvmOverloads constructor(
         // Outputs: axis out to the right edge, circle at the curve's end.
         val outputCount = outputSlots.size
         outputSlots.forEachIndexed { index, sats ->
-            if (sats == null) return@forEachIndexed
             val radius = circleRadius(sats)
             val y = rowCenter(index, outputCount)
             val endX = width - radius

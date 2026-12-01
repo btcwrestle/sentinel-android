@@ -138,9 +138,18 @@
                         android:textSize="12sp"
                         android:textStyle="bold" />
 
+                    <!-- The two columns and the links canvas share one
+                         height: wrap_content on this host, with
+                         baselineAligned false so a match_parent child
+                         can pick up the taller wrap_content sibling
+                         via LinearLayout's forceUniformHeight. The
+                         screen then gives each real row an equal
+                         vertical band, no placeholder rows. -->
                     <LinearLayout
+                        android:id="@+id/txDiagramBody"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:baselineAligned="false"
                         android:orientation="horizontal">
 
                         <LinearLayout

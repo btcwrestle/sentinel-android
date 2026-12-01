@@ -28,6 +28,14 @@ class TxDiagramPaginationTest {
             sats = sats,
         )
 
+    private fun destinationRow(sats: Long) =
+        TxDiagramRow(
+            kind = TxDiagramRow.Kind.DESTINATION,
+            label = null,
+            ordinal = 0,
+            sats = sats,
+        )
+
     private fun diagramOf(inputs: List<TxDiagramRow>, outputs: List<TxDiagramRow>) =
         TxDiagram(
             rows = inputs + outputs,
@@ -143,113 +151,74 @@ class TxDiagramPaginationTest {
     }
 
     @Test
-    fun shorter_side_spreads_its_rows_across_the_whole_card() {
-        // #701: 8 shared slots - a 9-input compose paginates to 7 rows
-        // plus the aggregate - and 3 real output slots: payment, change
-        // and fee. They land on slots 1, 3, 6: the first half rounds
-        // down from Sparrow's 1/4 mark, the odd-real middle sits on
-        // the lower center slot, and the last row mirrors the first.
-        val distributed = distributeSlots(listOf(700L, 200L, 100L), 8)
-        assertEquals(
-            listOf<Long?>(null, 700L, null, 200L, null, null, 100L, null),
-            distributed,
+    fun link_slots_are_unpadded_and_the_fee_is_the_last_output() {
+        // 8 inputs beside payment, change and fee: each side keeps
+        // only its real rows. The fee is always the last output slot.
+        val page = paginateTxDiagram(
+            TxDiagram(
+                rows = (0 until 8).map { inputRow(it + 1, 1_000L) } +
+                    listOf(destinationRow(700L), changeRow(200L)),
+                feeSats = 50L,
+                paymentSats = 700L,
+                spendsEntirely = false,
+            )
         )
+        val slots = linkSlotsFor(page)
+        assertEquals(8, slots.inputs.size)
+        assertEquals(listOf(700L, 200L, 50L), slots.outputs)
+        assertEquals(8_000L, slots.totalSats)
+        assertEquals(-1, slots.highlightSlot)
     }
 
     @Test
-    fun a_lone_row_still_lands_mid_card() {
-        // #666 item 2 survives #701: one real slot among 8 shared
-        // slots lands on (rowCount - 1) / 2, the lower of the two
-        // center slots when the grid is even.
-        assertEquals(
-            listOf<Long?>(null, null, null, 5_000L, null, null, null, null),
-            distributeSlots(listOf(5_000L), 8),
+    fun high_fee_highlights_the_fee_row_in_the_unpadded_output_list() {
+        val page = paginateTxDiagram(
+            TxDiagram(
+                rows = listOf(inputRow(1, 10_000L), destinationRow(8_000L)),
+                feeSats = 2_000L,
+                paymentSats = 8_000L,
+                spendsEntirely = true,
+            )
         )
+        assertTrue(page.feeIsHigh)
+        val slots = linkSlotsFor(page)
+        assertEquals(listOf(8_000L, 2_000L), slots.outputs)
+        assertEquals(slots.outputs.lastIndex, slots.highlightSlot)
+        assertEquals(1, slots.highlightSlot)
     }
 
     @Test
-    fun a_single_pad_row_sits_between_the_mirrored_outers() {
-        // #701: 3 real slots share 4 grid slots. The outers land on
-        // 0 and 3, the middle row on the lower center slot, and the
-        // one pad sits between them on slot 2. The sats keep their
-        // order throughout.
-        assertEquals(
-            listOf<Long?>(1_000L, 2_000L, null, 3_000L),
-            distributeSlots(listOf(1_000L, 2_000L, 3_000L), 4),
+    fun a_more_aggregate_rides_its_side_ahead_of_the_fee() {
+        // 10 inputs fold to 7 shown plus the aggregate; 8 outputs
+        // fold to 5 shown plus the aggregate. The fee is not a side
+        // row, so it is appended after the aggregate: 7 output slots.
+        val page = paginateTxDiagram(
+            diagramOf(
+                (0 until 10).map { inputRow(it + 1, 1_000L + it) },
+                (0 until 8).map { changeRow(500L + it) },
+            )
         )
+        val slots = linkSlotsFor(page)
+        assertEquals(8, slots.inputs.size)
+        assertEquals(1_000L, slots.inputs.first())
+        assertEquals(3_024L, slots.inputs.last())
+        assertEquals(7, slots.outputs.size)
+        assertEquals(page.feeSats, slots.outputs.last())
+        assertEquals(page.outputs.moreSats, slots.outputs[slots.outputs.lastIndex - 1])
+        assertEquals(-1, slots.highlightSlot)
     }
 
     @Test
-    fun a_side_that_fits_the_grid_is_untouched() {
-        val slots = listOf(1_000L, 2_000L)
-        assertEquals(slots, distributeSlots(slots, 2))
-        assertEquals(slots, distributeSlots(slots, 1))
-    }
-
-    @Test
-    fun distributeSlots_lands_on_the_symmetric_layouts() {
-        // #701: the floor-division bug put 2-in-3 on [1, 2], 2-in-6
-        // on [2, 4], and 3-in-4 on [1, 2, 3] - every shorter side
-        // shifted down. The mirror placement centers them instead.
-        assertEquals(
-            listOf<Long?>(10L, null, 20L),
-            distributeSlots(listOf(10L, 20L), 3),
-        )
-        assertEquals(
-            listOf<Long?>(null, 10L, null, null, 20L, null),
-            distributeSlots(listOf(10L, 20L), 6),
-        )
-        assertEquals(
-            listOf<Long?>(10L, 20L, null, 30L),
-            distributeSlots(listOf(10L, 20L, 30L), 4),
-        )
-        assertEquals(
-            listOf<Long?>(null, 10L, 20L, null, null, 30L, 40L, null),
-            distributeSlots(listOf(10L, 20L, 30L, 40L), 8),
-        )
-        // Odd real in an even grid: the lone row sits on the lower
-        // of the two center slots, (rowCount - 1) / 2.
-        assertEquals(
-            listOf<Long?>(10L, null),
-            distributeSlots(listOf(10L), 2),
-        )
-        assertEquals(
-            listOf<Long?>(null, 10L, null),
-            distributeSlots(listOf(10L), 3),
-        )
-        assertEquals(
-            listOf<Long?>(null, 10L, null, null),
-            distributeSlots(listOf(10L), 4),
-        )
-    }
-
-    /**
-     * #701: every shorter side of at most 12 shared slots keeps its
-     * values in order, fills the grid exactly, and is strictly
-     * mirror-symmetric whenever symmetry is possible - even [real],
-     * or odd [rowCount].
-     */
-    @Test
-    fun distributeSlots_is_ordered_and_mirror_symmetric_when_possible() {
-        for (rowCount in 1..12) {
-            for (real in 1 until rowCount) {
-                val slots = (1L..real.toLong()).toList()
-                val distributed = distributeSlots(slots, rowCount)
-                assertEquals(rowCount, distributed.size)
-                val occupied = distributed.mapIndexedNotNull { index, sats ->
-                    sats?.let { index to it }
-                }
-                assertEquals(slots, occupied.map { it.second })
-                if (real % 2 == 0 || rowCount % 2 == 1) {
-                    for (index in 0 until rowCount) {
-                        assertEquals(
-                            "mirror $real in $rowCount at $index",
-                            distributed[index] != null,
-                            distributed[rowCount - 1 - index] != null,
-                        )
-                    }
-                }
-            }
-        }
+    fun diagram_body_height_is_count_times_the_tallest_row_on_a_side() {
+        // 8 one-line input rows beside 3 one-line output rows: the
+        // inputs set the height. A revealed address on the 3-row side
+        // that is still shorter than 8 one-line rows leaves the height
+        // with the inputs; a reveal taller than that grows the card
+        // so the address is not clipped.
+        assertEquals(8 * 40, diagramBodyHeight(List(8) { 40 }, List(3) { 40 }))
+        assertEquals(8 * 40, diagramBodyHeight(List(8) { 40 }, listOf(40, 80, 40)))
+        assertEquals(3 * 80, diagramBodyHeight(List(2) { 40 }, listOf(40, 80, 40)))
+        assertEquals(3 * 40, diagramBodyHeight(List(3) { 40 }, List(3) { 40 }))
+        assertEquals(0, diagramBodyHeight(emptyList(), emptyList()))
     }
 }
