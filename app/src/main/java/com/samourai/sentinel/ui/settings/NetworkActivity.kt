@@ -18,6 +18,7 @@ import com.samourai.sentinel.core.SentinelState
 import com.samourai.sentinel.data.repository.CollectionRepository
 import com.samourai.sentinel.tor.EnumTorState
 import com.samourai.sentinel.tor.SentinelTorManager
+import com.samourai.sentinel.tor.TorRouting
 import com.samourai.sentinel.tor.TorState
 import com.samourai.sentinel.ui.SentinelActivity
 import com.samourai.sentinel.ui.dojo.DojoBayAddressDialog
@@ -44,8 +45,6 @@ import com.samourai.sentinel.util.apiScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.lifecycle.lifecycleScope
 import org.koin.java.KoinJavaComponent.inject
@@ -82,6 +81,15 @@ class NetworkActivity : SentinelActivity() {
     var explorerStatusIcon: ImageView? = null
     var explorerStatus: TextView? = null
     var explorerStatusDetail: TextView? = null
+    private var torStatusDetail: TextView? = null
+    private var torTitleBlock: View? = null
+    private var dojoStatusDetail: TextView? = null
+    private var dojoTitleBlock: View? = null
+    private var seenSocksGeneration: Int? = null
+    private var seenTestnet: Boolean? = null
+    private var dojoProbedThisVisit = false
+    private var dojoCheckingSince: Long? = null
+    private var dojoRetrying = false
     var activeColor = 0
     var disabledColor = 0
     var waiting = 0
@@ -155,7 +163,11 @@ class NetworkActivity : SentinelActivity() {
         explorerStatusIcon = findViewById(R.id.network_explorer_status_icon)
         explorerStatus = findViewById(R.id.network_explorer_status)
         explorerStatusDetail = findViewById(R.id.network_explorer_detail)
-        // The row has no other tap action. Checking, unconfirmed, and unreachable retry.
+        torStatusDetail = findViewById(R.id.network_tor_detail)
+        torTitleBlock = findViewById(R.id.network_tor_title_block)
+        dojoStatusDetail = findViewById(R.id.network_dojo_detail)
+        dojoTitleBlock = findViewById(R.id.network_dojo_title_block)
+        // The row has no other tap action. "Tap to retry" is bound when shown.
         explorerRow = findViewById(R.id.network_explorer_layout)
         explorerRow?.setOnClickListener { onExplorerRowTapped() }
         findViewById<View>(R.id.network_directory_layout)?.setOnClickListener {
@@ -188,8 +200,17 @@ class NetworkActivity : SentinelActivity() {
         // boot=100 can be published before the SOCKS port exists, and
         // that STATE stream does not fire again when the port appears
         // or moves (#135). This epoch does.
-        SentinelTorManager.getSocksEpochLiveData().observe(this, {
+        SentinelTorManager.getSocksEpochLiveData().observe(this, { gen ->
+            val previous = seenSocksGeneration
+            seenSocksGeneration = gen
+            if (previous != null && previous != gen) {
+                // A real SOCKS generation change: drop cached green.
+                explorerRepository.forgetProbe()
+                DojoReachability.reset()
+                TorStatusMemory.clear()
+            }
             refreshExplorerRow()
+            setDojoStatus()
         })
         // #161: tor's verbatim NEWNYM reply - success or rate-limit
         // notice - on the themed snackbar. Null is the ack no-op: the
@@ -228,8 +249,7 @@ class NetworkActivity : SentinelActivity() {
                 else
                     this.showFloatingSnackBar(torButton!!.rootView, text = getString(R.string.tor_disable_dojo_blocked))
             } else {
-                SentinelTorManager.start()
-                prefsUtil.enableTor = true
+                TorRouting.enable(prefsUtil)
             }
 
         }
@@ -369,9 +389,11 @@ class NetworkActivity : SentinelActivity() {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             when (event) {
-                is BurstEvent.Progress ->
+                is BurstEvent.Progress -> {
+                    placeDojoStatus(wide = true)
                     dojoConnectionStatus?.text =
                         KeyRegistrationBurst.progressText(event.done, event.total)
+                }
                 is BurstEvent.Finished -> {
                     // #98/#158: restore the row from holder state, then the
                     // tally - partial rounds keep the retry note.
@@ -396,34 +418,91 @@ class NetworkActivity : SentinelActivity() {
         }
     }
 
+    private fun placeDojoStatus(wide: Boolean) {
+        findViewById<View>(R.id.network_dojo_layout)?.let { DojoRowLayout.placeStatus(it, wide) }
+    }
+
     fun setDojoStatus() {
         if (dojoUtility.isDojoEnabled()) {
             // #158: a burst in flight or a partial registration still
             // owns the text. The color and the rest label come from the
             // last real Dojo contact, not from the pairing existing.
+            val tor = SentinelTorManager.getTorState()
+            val torDown = tor.state == EnumTorState.OFF || tor.state == EnumTorState.STOPPING
+            val torBootstrapping = tor.state == EnumTorState.STARTING ||
+                (tor.state == EnumTorState.ON && tor.progressIndicator in 1..99)
             val torReady = !SentinelState.isTorRequired() || SentinelTorManager.isTorReady()
+            val checking = dojoProbe?.isActive == true
+            val now = System.currentTimeMillis()
+            dojoCheckingSince = DojoStatusRow.nextCheckingSince(
+                current = dojoCheckingSince,
+                now = now,
+                checking = checking,
+                retrying = dojoRetrying,
+                torReady = torReady,
+                torDown = torDown,
+                torBootstrapping = torBootstrapping,
+            )
             val row = DojoStatusRow.present(
                 contact = DojoReachability.current,
-                now = System.currentTimeMillis(),
+                now = now,
                 torReady = torReady,
-                checking = dojoProbe?.isActive == true,
+                checking = checking,
+                torDown = torDown,
+                checkingSinceMillis = dojoCheckingSince,
+                retrying = dojoRetrying,
+                torBootstrapping = torBootstrapping,
             )
-            dojoConnectionStatus?.text = KeyRegistrationBurst.statusText(row.text)
+            val text = KeyRegistrationBurst.statusText(row.text)
+            // A burst label (progress or residue) is long: full width.
+            placeDojoStatus(wide = text != row.text)
+            dojoConnectionStatus?.text = text
             dojoButton?.text = getString(R.string.disable_dojo)
             val color = when (row.tone) {
                 DojoRowTone.GREEN -> activeColor
+                DojoRowTone.QUIET -> quietColor
                 DojoRowTone.AMBER -> waiting
                 DojoRowTone.RED -> disabledColor
             }
             dojoConnectionIcon!!.setColorFilter(color)
             // Only offer pairing details when a payload actually exists.
             dojoDetailsButton?.visibility = View.VISIBLE
+            bindDojoRetry(row.showRetry && text == row.text, text)
         } else {
+            placeDojoStatus(wide = false)
             dojoConnectionStatus?.text = getString(R.string.disabled)
             dojoButton?.text = getString(R.string.enable)
             dojoConnectionIcon!!.setColorFilter(disabledColor)
             dojoDetailsButton?.visibility = View.GONE
+            bindDojoRetry(showRetry = false, statusText = "")
         }
+    }
+
+    private fun bindDojoRetry(showRetry: Boolean, statusText: String) {
+        val detail = dojoStatusDetail
+        if (!showRetry) {
+            detail?.text = ""
+            detail?.visibility = View.GONE
+        }
+        val description = if (showRetry) {
+            getString(R.string.network_row_retry_description, "Dojo Full Node", statusText)
+        } else {
+            null
+        }
+        NetworkRowRetry.bind(
+            targets = listOf(dojoTitleBlock, dojoConnectionStatus, detail),
+            detail = detail,
+            showRetry = showRetry,
+            contentDescription = description,
+            onRetry = { onDojoRowTapped() },
+        )
+    }
+
+    private fun onDojoRowTapped() {
+        dojoRetrying = true
+        maybeProbeDojo(force = true)
+        if (dojoProbe?.isActive != true) dojoRetrying = false
+        setDojoStatus()
     }
 
     /**
@@ -432,14 +511,22 @@ class NetworkActivity : SentinelActivity() {
      * refuses a client until Tor is ready, and this does not start when
      * it is not.
      */
-    private fun maybeProbeDojo() {
+    private fun maybeProbeDojo(force: Boolean = false) {
         if (isFinishing || isDestroyed) return
         if (!dojoUtility.isDojoEnabled()) return
         if (dojoProbe?.isActive == true) return
         val torReady = !SentinelState.isTorRequired() || SentinelTorManager.isTorReady()
-        if (!DojoStatusRow.shouldProbe(DojoReachability.current, System.currentTimeMillis(), torReady)) {
+        val contact = DojoReachability.current
+        if (!DojoStatusRow.shouldProbe(contact, System.currentTimeMillis(), torReady, force)) {
             return
         }
+        // One automatic re-check per visit. Last-known-good stays
+        // green for the grace window while this runs.
+        if (!force && dojoProbedThisVisit) {
+            return
+        }
+        dojoProbedThisVisit = true
+        dojoCheckingSince = System.currentTimeMillis()
         dojoProbe = lifecycleScope.launch {
             try {
                 apiService.getFees().close()
@@ -448,9 +535,12 @@ class NetworkActivity : SentinelActivity() {
             } catch (_: Exception) {
                 // callOn already recorded Unreachable or DojoError.
             } finally {
+                dojoCheckingSince = null
+                dojoRetrying = false
                 if (!isFinishing && !isDestroyed) setDojoStatus()
             }
         }
+        setDojoStatus()
     }
 
     /**
@@ -463,6 +553,12 @@ class NetworkActivity : SentinelActivity() {
      */
     private fun setNetworkStatus() {
         val currentIsTestnet = prefsUtil.testnet == true
+        val previousNetwork = seenTestnet
+        seenTestnet = currentIsTestnet
+        if (previousNetwork != null && previousNetwork != currentIsTestnet) {
+            explorerRepository.forgetProbe()
+            DojoReachability.reset()
+        }
         val name = getString(
             if (currentIsTestnet) R.string.network_testnet else R.string.network_mainnet
         )
@@ -559,7 +655,6 @@ class NetworkActivity : SentinelActivity() {
 
     private var explorerRefreshDepth = 0
     private var screenStarted = false
-    private var checkingTicker: Job? = null
 
     /**
      * Block Explorer row. A recent check for this explorer is shown
@@ -601,8 +696,7 @@ class NetworkActivity : SentinelActivity() {
      */
     private fun onExplorerRowTapped() {
         val request = currentExplorerRequest()
-        val health = explorerProbes.health(request).health
-        if (!explorerRowRetryable(health)) return
+        if (!explorerProbes.showRetry(request)) return
         explorerProbes.retry(request)
         renderExplorerRow()
     }
@@ -629,100 +723,84 @@ class NetworkActivity : SentinelActivity() {
                     getString(R.string.dojo_unnamed),
                 )
             }
+        val decision = explorerProbes.liveliness(request)
         val (text, color) = when (state.health) {
-            ExplorerHealth.CHECKING ->
-                getString(R.string.explorer_status_checking_elapsed, checkingSeconds()) to waiting
-            ExplorerHealth.TOR_STARTING ->
-                getString(R.string.explorer_status_tor_starting) to waiting
-            ExplorerHealth.BOUND ->
-                getString(R.string.explorer_status_bound, state.hostLabel.orEmpty()) to activeColor
-            ExplorerHealth.THIRD_PARTY ->
-                getString(R.string.explorer_status_third_party, state.hostLabel.orEmpty()) to thirdPartyColor
             ExplorerHealth.NONE ->
                 getString(R.string.explorer_status_none) to quietColor
-            ExplorerHealth.UNREACHABLE ->
-                getString(R.string.explorer_status_unreachable) to disabledColor
-            ExplorerHealth.UNCONFIRMED ->
-                getString(R.string.explorer_status_unconfirmed) to waiting
             ExplorerHealth.TOR_REQUIRED ->
                 getString(R.string.explorer_status_tor_required) to disabledColor
+            ExplorerHealth.TOR_STARTING ->
+                getString(R.string.explorer_status_tor_starting) to waiting
+            else -> when (decision.phase) {
+                NetworkRowLiveliness.Phase.LAST_GOOD ->
+                    if (state.health == ExplorerHealth.THIRD_PARTY) {
+                        getString(R.string.explorer_status_third_party, state.hostLabel.orEmpty()) to thirdPartyColor
+                    } else {
+                        getString(R.string.explorer_status_bound, state.hostLabel.orEmpty()) to activeColor
+                    }
+                NetworkRowLiveliness.Phase.UNCHECKED ->
+                    NetworkRowLiveliness.NOT_CHECKED to quietColor
+                NetworkRowLiveliness.Phase.RETRYING ->
+                    NetworkRowLiveliness.CHECKING to quietColor
+                NetworkRowLiveliness.Phase.GRACE_EXCEEDED ->
+                    NetworkRowLiveliness.COULD_NOT_CONFIRM to waiting
+                NetworkRowLiveliness.Phase.HARD_FAILURE ->
+                    getString(R.string.explorer_status_unreachable) to disabledColor
+            }
         }
         status.text = text
         icon.setColorFilter(color)
-        val retryable = explorerRowRetryable(state.health)
-        val row = explorerRow
-        row?.isClickable = retryable
-        row?.isFocusable = retryable
-        if (retryable) {
-            row?.contentDescription = getString(R.string.explorer_row_retry_description, text)
-        } else {
-            row?.contentDescription = null
-        }
+        val showRetry = explorerProbes.showRetry(request)
+        val retryable = explorerRowRetryable(state.health, showRetry)
         val detail = explorerStatusDetail
-        when {
-            explorerOperatorVisible(state.health, operator) && detail != null -> {
-                detail.text = operator
-                detail.visibility = View.VISIBLE
-            }
-            retryable && detail != null -> {
-                detail.text = getString(R.string.explorer_status_tap_to_retry)
-                detail.visibility = View.VISIBLE
-            }
-            else -> {
-                detail?.text = ""
-                detail?.visibility = View.GONE
-            }
+        if (explorerOperatorVisible(state.health, operator) && detail != null && !showRetry) {
+            detail.text = operator
+            detail.visibility = View.VISIBLE
+        } else if (!showRetry) {
+            detail?.text = ""
+            detail?.visibility = View.GONE
         }
-        syncCheckingTicker()
-    }
-
-    private fun checkingSeconds(): Int {
-        val seconds = explorerProbes.checkingElapsedMs() / 1_000L
-        return seconds.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
-    }
-
-    /**
-     * 1s ticks into "Checking… Ns". The job exists only while that
-     * state is on screen, and [onStop] cancels it.
-     */
-    private fun syncCheckingTicker() {
-        val checking = screenStarted &&
-            explorerProbes.health(currentExplorerRequest()).health == ExplorerHealth.CHECKING
-        if (!checking) {
-            stopCheckingTicker()
-            return
+        val description = if (retryable) {
+            getString(R.string.explorer_row_retry_description, text)
+        } else {
+            null
         }
-        if (checkingTicker?.isActive == true) return
-        checkingTicker = lifecycleScope.launch {
-            while (isActive) {
-                delay(1_000)
-                if (!isActive || isFinishing || isDestroyed || !screenStarted) return@launch
-                val health = explorerProbes.health(currentExplorerRequest()).health
-                if (health != ExplorerHealth.CHECKING) return@launch
-                paintCheckingElapsed()
-            }
+        NetworkRowRetry.bind(
+            targets = listOf(explorerRow, explorerStatus, detail),
+            detail = detail,
+            showRetry = retryable,
+            contentDescription = description,
+            onRetry = { onExplorerRowTapped() },
+        )
+        if (explorerOperatorVisible(state.health, operator) && detail != null && !showRetry) {
+            detail.text = operator
+            detail.visibility = View.VISIBLE
         }
-    }
-
-    private fun paintCheckingElapsed() {
-        val status = explorerStatus ?: return
-        val text = getString(R.string.explorer_status_checking_elapsed, checkingSeconds())
-        status.text = text
-        if (explorerRow?.isClickable == true) {
-            explorerRow?.contentDescription =
-                getString(R.string.explorer_row_retry_description, text)
-        }
-    }
-
-    private fun stopCheckingTicker() {
-        checkingTicker?.cancel()
-        checkingTicker = null
     }
 
     private fun setTorConnectionState(torState: TorState) {
         runOnUiThread {
-            when (torState.state) {
+            val now = System.currentTimeMillis()
+            val ready = SentinelTorManager.isTorReady()
+            TorStatusMemory.seedFromReady(ready, now)
+            if (!ready &&
+                torState.state == EnumTorState.ON &&
+                torState.progressIndicator !in 1..99
+            ) {
+                TorStatusMemory.noteGap(now)
+            }
+            val row = TorStatusRow.present(
+                state = torState.state,
+                progress = torState.progressIndicator,
+                torReady = ready,
+                lastConfirmedAt = TorStatusMemory.lastConfirmedAt,
+                now = now,
+                gapStartedAt = TorStatusMemory.gapStartedAt,
+            )
+            if (row.clearConfirmed) TorStatusMemory.clear()
+            if (row.recordConfirmed) TorStatusMemory.recordConfirmed(now)
 
+            when (torState.state) {
                 EnumTorState.ON -> {
                     torButton!!.text = getString(R.string.disable)
                     torButton!!.isEnabled = true
@@ -731,21 +809,25 @@ class NetworkActivity : SentinelActivity() {
                     // (relay handshake, consensus, descriptors, circuits).
                     // Render it with a stage summary in the Tor Browser's
                     // voice; plain "Enabled" only at boot=100, which is when
-                    // the home light goes GREEN.
-                    if (torState.progressIndicator in 1..99) {
-                        torConnectionIcon!!.setColorFilter(waiting)
-                        torConnectionStatus!!.text =
-                            torBootstrapStage(torState.progressIndicator)
-                    } else {
-                        torConnectionIcon!!.setColorFilter(activeColor)
-                        torConnectionStatus!!.text = getString(R.string.Enabled)
+                    // the home light goes GREEN. A grace-held last green
+                    // also uses "Enabled", never a stale bootstrap line.
+                    when {
+                        row.showEnabledText -> {
+                            torConnectionStatus!!.text = getString(R.string.Enabled)
+                        }
+                        torState.progressIndicator in 1..99 -> {
+                            torConnectionStatus!!.text =
+                                torBootstrapStage(torState.progressIndicator)
+                        }
+                        else -> {
+                            torConnectionStatus!!.text = getString(R.string.tor_initializing)
+                        }
                     }
                 }
                 EnumTorState.STARTING -> {
                     torRenewBtn!!.visibility = View.INVISIBLE
                     torButton!!.text = getString(R.string.loading)
                     torButton!!.isEnabled = false
-                    torConnectionIcon!!.setColorFilter(waiting)
                     // #94: surface the bootstrap % so "Tor slow today" is
                     // distinguishable from "wallet struggling" at a glance.
                     torConnectionStatus!!.text =
@@ -759,12 +841,57 @@ class NetworkActivity : SentinelActivity() {
                     torRenewBtn!!.visibility = View.INVISIBLE
                     torButton!!.text = getString(R.string.enable)
                     torButton!!.isEnabled = true
-                    torConnectionIcon!!.setColorFilter(disabledColor)
                     torConnectionStatus!!.text = getString(R.string.disabled)
                 }
             }
+            val color = when (row.tone) {
+                TorRowTone.GREEN -> activeColor
+                TorRowTone.QUIET -> quietColor
+                TorRowTone.AMBER -> waiting
+                TorRowTone.RED -> disabledColor
+            }
+            torConnectionIcon!!.setColorFilter(color)
+            bindTorRetry(row.showRetry, torConnectionStatus?.text?.toString().orEmpty())
             refreshExplorerRow()
         }
+    }
+
+    private fun bindTorRetry(showRetry: Boolean, statusText: String) {
+        val detail = torStatusDetail
+        if (!showRetry) {
+            detail?.text = ""
+            detail?.visibility = View.GONE
+        }
+        val description = if (showRetry) {
+            getString(R.string.network_row_retry_description, "Tor Routing", statusText)
+        } else {
+            null
+        }
+        NetworkRowRetry.bind(
+            targets = listOf(torTitleBlock, torConnectionStatus, detail),
+            detail = detail,
+            showRetry = showRetry,
+            contentDescription = description,
+            onRetry = { onTorRowTapped() },
+        )
+    }
+
+    /**
+     * Re-read the current Tor snapshot. If the daemon is already [EnumTorState.OFF],
+     * start it the same way the Enable button does. Never rotates the
+     * identity and never stops a running or starting daemon.
+     */
+    private fun onTorRowTapped() {
+        val state = SentinelTorManager.getTorState().state
+        if (state == EnumTorState.OFF) {
+            SentinelTorManager.start()
+            prefsUtil.enableTor = true
+            return
+        }
+        setTorConnectionState(SentinelTorManager.getTorState())
+        setDojoStatus()
+        maybeProbeDojo()
+        refreshExplorerRow()
     }
 
     /**
@@ -814,6 +941,7 @@ class NetworkActivity : SentinelActivity() {
         super.onStart()
         screenStarted = true
         explorerProbes.onScreenStart()
+        dojoProbedThisVisit = false
         refreshExplorerRow()
     }
 
@@ -842,7 +970,9 @@ class NetworkActivity : SentinelActivity() {
         screenStarted = false
         dojoProbe?.cancel()
         dojoProbe = null
-        stopCheckingTicker()
+        dojoProbedThisVisit = false
+        dojoCheckingSince = null
+        dojoRetrying = false
         explorerProbes.onScreenStop()
         super.onStop()
     }

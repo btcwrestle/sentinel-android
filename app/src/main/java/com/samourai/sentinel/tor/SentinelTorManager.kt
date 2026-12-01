@@ -1,6 +1,7 @@
 package com.samourai.sentinel.tor
 
 import android.app.Application
+import com.samourai.sentinel.BuildConfig
 import com.samourai.sentinel.core.DojoReachability
 import android.os.Handler
 import android.os.Looper
@@ -15,6 +16,7 @@ import io.matthewnelson.kmp.tor.runtime.Action.Companion.startDaemonAsync
 import io.matthewnelson.kmp.tor.runtime.Action.Companion.stopDaemonAsync
 import io.matthewnelson.kmp.tor.runtime.TorRuntime
 import io.matthewnelson.kmp.tor.runtime.core.OnEvent
+import io.matthewnelson.kmp.tor.runtime.core.TorEvent
 import io.matthewnelson.kmp.tor.runtime.core.config.IntervalUnit
 import io.matthewnelson.kmp.tor.runtime.core.config.TorOption
 import io.matthewnelson.kmp.tor.runtime.core.ctrl.TorCmd
@@ -41,6 +43,9 @@ import timber.log.Timber
 object SentinelTorManager {
 
     private const val TAG = "SentinelTorManager"
+
+    /** Debug builds only: logcat tag for Tor's own notice and warning lines. */
+    internal const val TOR_LOG_TAG = "TorDaemon"
 
     // ---- #11/#172 watchdog: tiered zero-progress stall recovery ----
     private const val CHEAP_RESTART_MS = 15_000L    // tier 1: restart, data dirs KEPT
@@ -119,6 +124,25 @@ object SentinelTorManager {
                 publish(st, s.daemon.bootstrap.toInt())
             }
 
+            // Debug builds only: Tor's own log at notice level and above
+            // (NOTICE, WARN) goes to logcat under TOR_LOG_TAG, so a slow
+            // bootstrap or onion connection can be read from a capture
+            // (#581). Each line goes through TorLogMasking, which masks
+            // relay fingerprints, IP addresses, listener ports and file
+            // paths, then applies the app-wide LogRedaction rules (onion
+            // hosts, xpubs, txids), on top of Tor's own SafeLogging
+            // scrubbing. Release builds register nothing here: no extra
+            // Tor event subscription, no new log lines.
+            if (BuildConfig.DEBUG) {
+                required(TorEvent.WARN)
+                observerStatic(TorEvent.NOTICE, OnEvent.Executor.Immediate) { line ->
+                    Timber.tag(TOR_LOG_TAG).i(TorLogMasking.mask(line))
+                }
+                observerStatic(TorEvent.WARN, OnEvent.Executor.Immediate) { line ->
+                    Timber.tag(TOR_LOG_TAG).w(TorLogMasking.mask(line))
+                }
+            }
+
             observerStatic(RuntimeEvent.LISTENERS, OnEvent.Executor.Immediate) { l ->
                 val next = l.socks.firstOrNull()?.let { s ->
                     // #135: timestamp t(socks-ready) so captures can prove
@@ -158,8 +182,16 @@ object SentinelTorManager {
         }
     }
 
+    /**
+     * Observes each user-directed [start]. The Community Dojos tests
+     * use this to count Turn on Tor starts. Null in production.
+     */
+    @Volatile
+    internal var onManualStart: (() -> Unit)? = null
+
     /** Public entry: user-directed start. Resets the retry budget + episode state. */
     fun start() {
+        onManualStart?.invoke()
         Timber.i("start() (manual)")
         recoveries = 0
         cheapRestartUsed = false
@@ -347,7 +379,7 @@ object SentinelTorManager {
             this.progressIndicator = progress
         }
 
-    private fun publish(state: EnumTorState, progress: Int) {
+    internal fun publish(state: EnumTorState, progress: Int) {
         if (progress > 0 || state == EnumTorState.ON) {
             lastBootstrapProgressAt = SystemClock.elapsedRealtime()
         }
