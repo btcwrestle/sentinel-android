@@ -73,30 +73,49 @@ private fun paginateSide(rows: List<TxDiagramRow>, cap: Int): TxDiagramSide =
     }
 
 /**
- * #672: interleave a shorter side's invisible padding so its real
- * rows spread evenly down the card instead of bunching mid-card.
+ * #672 / #701: interleave a shorter side's invisible padding so its
+ * real rows spread evenly down the card instead of bunching mid-card.
  *
  * Both columns share one row grid - [rowCount] slots, the taller
  * side's count - and every real row paints a branch through the
  * card's center hub. Half-before/half-after padding (#666 item 2)
  * parked the short side's rows mid-card, so its branches overlapped
  * in a tight clump next to the hub while the tall side fanned wall
- * to wall. Real row k (0-based, m = [slots].size) lands on grid slot
- * floor((k + 1) * rowCount / (m + 1)) - the slot whose center is
- * nearest Sparrow's (k + 1)/(m + 1) mark, its own full-height fan. A
- * lone row still lands mid-card, so #666 item 2's ask survives.
+ * to wall. Flooring Sparrow's x = (k + 1) * rowCount / (real + 1)
+ * mark then shifted the shorter side downward whenever x landed on
+ * an exact integer (2 in 3 sat on [1, 2], 3 in 4 on [1, 2, 3]).
  *
- * Pure: the side's real sats in, sats-or-null out, same sats in the
- * same order. The nulls stay invisible - the canvas draws neither
- * curve nor circle for them, and the screen inserts the placeholder
- * rows at the same slots.
+ * The first half of the real rows now rounds down from x - 0.5, and
+ * the second half mirrors the first, so occupied slots are strictly
+ * mirror-symmetric whenever symmetry is possible (even real, or odd
+ * rowCount). A lone middle row - odd real - lands on
+ * (rowCount - 1) / 2, so #666 item 2's mid-card ask survives. Pure:
+ * the side's real sats in, sats-or-null out, same sats in the same
+ * order. The nulls stay invisible - the canvas draws neither curve
+ * nor circle for them, and the screen inserts the placeholder rows
+ * at the same slots.
  */
 internal fun distributeSlots(slots: List<Long?>, rowCount: Int): List<Long?> {
     val real = slots.size
     if (rowCount <= real) return slots
     val distributed = MutableList<Long?>(rowCount) { null }
     slots.forEachIndexed { k, sats ->
-        distributed[(k + 1) * rowCount / (real + 1)] = sats
+        distributed[slotIndex(k, real, rowCount)] = sats
     }
     return distributed
+}
+
+/**
+ * Grid slot for real row [k] of [real] rows in a [rowCount]-slot grid.
+ * First-half indices: floor(x - 0.5) with x the Sparrow mark above.
+ * Second-half indices mirror the first; a lone middle row (odd [real])
+ * lands on (rowCount - 1) / 2.
+ */
+private fun slotIndex(k: Int, real: Int, rowCount: Int): Int = when {
+    k < real / 2 ->
+        (2 * (k + 1) * rowCount - (real + 1)) / (2 * (real + 1))
+    k >= (real + 1) / 2 ->
+        rowCount - 1 - slotIndex(real - 1 - k, real, rowCount)
+    else ->
+        (rowCount - 1) / 2
 }

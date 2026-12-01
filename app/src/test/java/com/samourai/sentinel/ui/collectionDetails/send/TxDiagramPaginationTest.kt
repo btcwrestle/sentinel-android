@@ -144,33 +144,37 @@ class TxDiagramPaginationTest {
 
     @Test
     fun shorter_side_spreads_its_rows_across_the_whole_card() {
-        // #672: 8 shared slots - a 9-input compose paginates to 7 rows
+        // #701: 8 shared slots - a 9-input compose paginates to 7 rows
         // plus the aggregate - and 3 real output slots: payment, change
-        // and fee. They land on slots 2, 4, 6 - the nearest grid slots
-        // to Sparrow's 1/4, 1/2, 3/4 marks - not bunched mid-card.
+        // and fee. They land on slots 1, 3, 6: the first half rounds
+        // down from Sparrow's 1/4 mark, the odd-real middle sits on
+        // the lower center slot, and the last row mirrors the first.
         val distributed = distributeSlots(listOf(700L, 200L, 100L), 8)
         assertEquals(
-            listOf<Long?>(null, null, 700L, null, 200L, null, 100L, null),
+            listOf<Long?>(null, 700L, null, 200L, null, null, 100L, null),
             distributed,
         )
     }
 
     @Test
     fun a_lone_row_still_lands_mid_card() {
-        // #666 item 2 survives #672: one real slot among 8 shared
-        // slots lands on slot 4 - the nearest slot to the 1/2 mark.
+        // #666 item 2 survives #701: one real slot among 8 shared
+        // slots lands on (rowCount - 1) / 2, the lower of the two
+        // center slots when the grid is even.
         assertEquals(
-            listOf<Long?>(null, null, null, null, 5_000L, null, null, null),
+            listOf<Long?>(null, null, null, 5_000L, null, null, null, null),
             distributeSlots(listOf(5_000L), 8),
         )
     }
 
     @Test
-    fun a_single_pad_row_rides_above_a_full_side() {
-        // 3 real slots share 4 grid slots: the one pad lands on slot
-        // 0, the reals on 1 to 3. The sats keep their order throughout.
+    fun a_single_pad_row_sits_between_the_mirrored_outers() {
+        // #701: 3 real slots share 4 grid slots. The outers land on
+        // 0 and 3, the middle row on the lower center slot, and the
+        // one pad sits between them on slot 2. The sats keep their
+        // order throughout.
         assertEquals(
-            listOf<Long?>(null, 1_000L, 2_000L, 3_000L),
+            listOf<Long?>(1_000L, 2_000L, null, 3_000L),
             distributeSlots(listOf(1_000L, 2_000L, 3_000L), 4),
         )
     }
@@ -180,5 +184,72 @@ class TxDiagramPaginationTest {
         val slots = listOf(1_000L, 2_000L)
         assertEquals(slots, distributeSlots(slots, 2))
         assertEquals(slots, distributeSlots(slots, 1))
+    }
+
+    @Test
+    fun distributeSlots_lands_on_the_symmetric_layouts() {
+        // #701: the floor-division bug put 2-in-3 on [1, 2], 2-in-6
+        // on [2, 4], and 3-in-4 on [1, 2, 3] - every shorter side
+        // shifted down. The mirror placement centers them instead.
+        assertEquals(
+            listOf<Long?>(10L, null, 20L),
+            distributeSlots(listOf(10L, 20L), 3),
+        )
+        assertEquals(
+            listOf<Long?>(null, 10L, null, null, 20L, null),
+            distributeSlots(listOf(10L, 20L), 6),
+        )
+        assertEquals(
+            listOf<Long?>(10L, 20L, null, 30L),
+            distributeSlots(listOf(10L, 20L, 30L), 4),
+        )
+        assertEquals(
+            listOf<Long?>(null, 10L, 20L, null, null, 30L, 40L, null),
+            distributeSlots(listOf(10L, 20L, 30L, 40L), 8),
+        )
+        // Odd real in an even grid: the lone row sits on the lower
+        // of the two center slots, (rowCount - 1) / 2.
+        assertEquals(
+            listOf<Long?>(10L, null),
+            distributeSlots(listOf(10L), 2),
+        )
+        assertEquals(
+            listOf<Long?>(null, 10L, null),
+            distributeSlots(listOf(10L), 3),
+        )
+        assertEquals(
+            listOf<Long?>(null, 10L, null, null),
+            distributeSlots(listOf(10L), 4),
+        )
+    }
+
+    /**
+     * #701: every shorter side of at most 12 shared slots keeps its
+     * values in order, fills the grid exactly, and is strictly
+     * mirror-symmetric whenever symmetry is possible - even [real],
+     * or odd [rowCount].
+     */
+    @Test
+    fun distributeSlots_is_ordered_and_mirror_symmetric_when_possible() {
+        for (rowCount in 1..12) {
+            for (real in 1 until rowCount) {
+                val slots = (1L..real.toLong()).toList()
+                val distributed = distributeSlots(slots, rowCount)
+                assertEquals(rowCount, distributed.size)
+                val occupied = distributed.mapIndexedNotNull { index, sats ->
+                    sats?.let { index to it }
+                }
+                assertEquals(slots, occupied.map { it.second })
+                if (real % 2 == 0 || rowCount % 2 == 1) {
+                    for (index in 0 until rowCount) {
+                        assertEquals(
+                            "mirror $real in $rowCount at $index",
+                            distributed[index] != null,
+                            distributed[rowCount - 1 - index] != null,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
