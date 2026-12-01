@@ -1,6 +1,6 @@
 # Sentinel 6.0 test plan (stability pass)
 
-**Build under test:** fork `tetragrammalol/sentinel-android-dojobay` master `e96a983`, staging `5.1.3-dojobay.4` (versionCode 57, minSdk 24, targetSdk 33). The same plan applies to every new 6.0 candidate APK. Last full Maestro pass against `v5.1.3-dojobay.6` (tag commit `0385bc2c`); see `README.md` for the expected failures.
+**Build under test:** `tetragrammalol/sentinel-android-dojobay` (minSdk 24, targetSdk 33). The same plan applies to 6.0.0 and later builds on this repository. See `README.md` for suite notes and expected failures.
 **Baseline:** V5.1.2 (production, `com.samourai.sentinel`, versionCode 55).
 **Goal:** a stable 6.0. Later this gets split into a repeatable regression suite and change-specific plans.
 
@@ -8,7 +8,7 @@
 - **P:** P0 = blocks 6.0 · P1 = must be fixed or knowingly accepted · P2 = polish
 - **Auto:** M = good candidate for the scripted Maestro suite · E = exploratory only
 - **Human:** ✓ = needs a human maintainer (signing in Ashigaru, real pairing, the release key, or a mainnet check)
-- **(known)** = a bug already seen, kept as a regression case. **confirm** = not fully verified the behaviour in code
+- **(known)** = a bug already seen, kept as a regression case. **confirm** = not fully verified the behavior in code
 
 ---
 
@@ -16,7 +16,7 @@
 
 - **Where:** testnet only, on the QA emulator (AVD `sentinel30atd`, Android 11 ATD, software rendering, slow). Extra AVDs for API 24 and 34/35 get created for the matrix. Nothing runs on mainnet unless a human maintainer does it (marked ✓).
 - **Data:** the throwaway testnet wallets "My Wallet" (Ashigaru pairing) and "Cold Storage" (one vpub), plus random throwaway vpubs/tpubs/zpubs made from discarded seeds. Secrets (pairing payload, its password, Dojo API key, app PIN) never go into notes, screenshots or issues.
-- **Spending:** the tester composes PSBTs. Signing is always done by a human in Ashigaru. The tester only broadcasts a tx a human has signed and asked to be broadcast.
+- **Spending:** the tester composes partially signed Bitcoin transactions (PSBTs). Signing is always done by a human in Ashigaru. The tester only broadcasts a transaction a human has signed and asked to be broadcast.
 - **Evidence:** a screenshot (emulator gRPC capture, which works on FLAG_SECURE screens), `adb logcat` for the app's PID, and the APK SHA-256 for each run.
 - **Per run output:** a pass/fail summary table (ID, result, note) plus one `.md` issue draft per new bug, written for `tetragrammalol/sentinel-android-dojobay`, with steps, expected vs actual, build, device and evidence. The tester doesn't post anything; a maintainer decides what goes up.
 - **Order:** P0 cases first, then the smoke subset across the matrix, then P1/P2, then the monkey runs.
@@ -25,7 +25,7 @@
 1. No open P0. Every known bug marked P0 below has been fixed and re-tested.
 2. Every P1 is fixed, or the maintainers have accepted it in writing (release notes or a known-issues list).
 3. The smoke subset passes on API 24, 30 and 34/35.
-4. The upgrade from V5.1.2 passes on the **production** flavour, signed with the release key (UPG-01 to UPG-06).
+4. The upgrade from V5.1.2 passes on the **production** flavor, signed with the release key (UPG-01 to UPG-06).
 5. 5 monkey seeds × 10,000 events with no crash or ANR.
 6. No secrets in logcat or the error log on the release build (SEC-03, SEC-04).
 
@@ -48,7 +48,7 @@
 
 ## 3. Upgrade from V5.1.2 and migration (UPG)
 
-The staging build uses a separate applicationId (`.staging`), so it **cannot** test the real upgrade. UPG-01 to UPG-06 need a production-flavour 6.0 APK signed with the V5.1.2 release key.
+The staging build uses a separate applicationId (`.staging`), so it **cannot** test the real upgrade. UPG-01 to UPG-06 need a production-flavor 6.0 APK signed with the V5.1.2 release key.
 
 | ID | Title | Pre | Steps | Expected | P | Auto | Human |
 |---|---|---|---|---|---|---|---|
@@ -99,15 +99,16 @@ The staging build uses a separate applicationId (`.staging`), so it **cannot** t
 
 | ID | Title | Pre | Steps | Expected | P | Auto | Human |
 |---|---|---|---|---|---|---|---|
-| TOR-01 | Enable Tor | Tor off | Network → Tor enable | Bootstraps to ON with progress. Notification shown | P0 | M | |
+| TOR-01 | Enable Tor | Tor off | Network → Tor enable | Bootstraps. Tor shows Enabled. A reachable Dojo shows Connected (not Enabled). Notification shown | P0 | M | |
 | TOR-02 | Tor on by default | Fresh install | Check Network after setup | Tor on by default (confirm for the fork) | P1 | M | |
-| TOR-03 | Disable Tor | Tor on | Disable | Stops. Notification gone. Clearnet calls only where allowed | P1 | M | |
+| TOR-03 | Disable Tor while Dojo is enabled | Paired, Tor on | Network → Tor Disable | Snackbar/toast "You won't be able to disable Tor if Dojo is enabled" (no trailing period in the string). Tor stays Enabled. This is intended while a Dojo is paired. | P1 | M | |
+| TOR-S4 | Community Dojos must not start Tor when Tor is off | Paired, then Remove Dojo | (1) While paired, Network → Tor Disable: same refused message as TOR-03, Tor stays Enabled. (2) Remove Dojo (Remove, never Cancel), Disable Tor, Browse community Dojos (Privacy Continue). Never PAIR. | (1) Intended: message + Tor stays Enabled. (2) Community Dojos must not start Tor by itself. The sheet shows "Tor is not connected" and a Turn on Tor button (#626). Only after that tap: Waiting for Tor…, then the list. | P0 | M | |
 | TOR-04 | Stuck bootstrap: watchdog cheap restart | Block Tor traffic (emulator firewall) | Enable Tor, wait | Watchdog restarts Tor after the stall time (log "watchdog: boot=0 stall") | P0 | E | |
 | TOR-05 | Stuck bootstrap: give up | TOR-04 still blocked | Wait past all recoveries | Toast "Tor failed to bootstrap — retry Tor from settings", state OFF, not "initializing" forever | P0 | E | |
 | TOR-06 | Retry after unblocking | TOR-05 | Unblock and retry from Network | Bootstraps. The retry budget resets | P1 | E | |
 | TOR-07 | Stale-state wipe recovery | Long stall | Keep blocked past the wipe threshold | Tor data wiped and restarted once. No crash | P1 | E | |
-| TOR-08 | TLS over Tor fails closed (#229/#230) | Tor starting, not live | Trigger a clearnet-TLS call (exchange rate, DojoBay list) before SOCKS is live | Request waits or fails. Never goes direct | P0 | E | |
-| TOR-09 | Host-scoped TLS (#229) | Tor on | Exchange rate, DojoBay, explorer | Work over Tor. Certificate checks are only relaxed for the intended hosts (confirm with TlsPolicy) | P0 | E | |
+| TOR-08 | TLS over Tor fails closed | Tor starting, not live | Trigger a clearnet-TLS call (exchange rate, DojoBay list) before SOCKS is live | Request waits or fails. Never goes direct | P0 | E | |
+| TOR-09 | Host-scoped TLS | Tor on | Exchange rate, DojoBay, explorer | Work over Tor. Certificate checks are only relaxed for the intended hosts (confirm with TlsPolicy) | P0 | E | |
 | TOR-10 | Network change mid-bootstrap | Tor bootstrapping | Toggle Wi-Fi/airplane | Recovers when the network returns | P1 | E | |
 | TOR-11 | App swiped from recents | Tor on | Swipe away | Tor service stops per manifest config. Clean start next launch | P2 | E | |
 | TOR-12 | Tor status in the explorer | Tor on | Tx → explorer → ⋮ Tor status | Shows status. Page loads over the Tor proxy | P2 | E | |
@@ -155,7 +156,7 @@ The PIN is 5–8 digits (AccessFactory). Lock timeout is 15 min. No wrong-attemp
 | COL-12 | Invalid input | — | Paste garbage, a truncated vpub, a vpub with a bad checksum, whitespace around it | Clear error for the bad ones. Trimmed for the whitespace | P0 | M | |
 | COL-13 | Scan a key QR | Camera | Scan a vpub QR | Same as paste | P1 | E | |
 | COL-14 | Edit a key label | COL-01 | ⋮ → Edit → rename | New label everywhere (tabs, Send From, Receive) | P1 | M | |
-| COL-15 | View master fingerprint | COL-01 | ⋮ → View Master Fingerprint | Shows the fingerprint (e.g. af79922f) | P2 | M | |
+| COL-15 | View master fingerprint | COL-01 / My Wallet | ⋮ → View Master Fingerprint | Bare xpub (MaestroT KeyA): empty, editable Fingerprint field, with the hint "Not included in this xpub, enter it from your signer" (#625). The hint hides while the field has text and returns when it is cleared. Fixture My Wallet (Ashigaru pairing import): the 8-hex fingerprint of the imported key, and no hint on that read-only field. | P2 | M | |
 | COL-16 | Delete a key | 2 keys | ⋮ → Delete → confirm | Only that key removed. Balance updates | P0 | M | |
 | COL-17 | Rename a collection | COL-01 | Edit name → save | Home shows the new name | P1 | M | |
 | COL-18 | Delete a collection | COL-01 | Edit → Delete collection | Gone from home. Total updates. Other collections untouched | P0 | M | |
@@ -175,7 +176,7 @@ The PIN is 5–8 digits (AccessFactory). Lock timeout is 15 min. No wrong-attemp
 | SYNC-03 | Pull to refresh (known) | Collection | Pull down | Triggers a sync with a spinner **(known: does nothing)** | P1 | M | |
 | SYNC-04 | UTXO ⋮ Refresh | UTXO screen | ⋮ → Refresh | Re-fetches | P2 | M | |
 | SYNC-05 | Failed sync reported as failed (known) | Tor SOCKS failing (TTL expired) | Sync | Error shown. Never "success" **(known)** | P0 | E | |
-| SYNC-06 | Total while syncing | Sync in progress | Look at home | Last known total, not blank. Fiat not "00.00" (fixed; passes on dojobay.6 and .8) | P1 | M | |
+| SYNC-06 | Total while syncing | Sync in progress | Look at home | Last known total, not blank. Fiat not "00.00" | P1 | M | |
 | SYNC-07 | Pending incoming tx | Send tBTC to a watched address | Wait | Yellow Pending row with the amount. Then it confirms | P0 | E | ✓ |
 | SYNC-08 | Outgoing tx shown | After a broadcast | Wait | Outgoing amount, fee, change handled. Balance drops by amount + fee | P0 | E | ✓ |
 | SYNC-09 | Key tabs | Multi-key collection | All, then each key tab | Header and list filtered per key | P0 | M | |
@@ -201,16 +202,16 @@ The PIN is 5–8 digits (AccessFactory). Lock timeout is 15 min. No wrong-attemp
 | UTXO-03 | Mark Spendable | UTXO-02 | Mark as Spendable | Back in Active | P1 | M | |
 | UTXO-04 | Blocked UTXO not spent | UTXO-02 | Compose with Max | PSBT doesn't use the blocked UTXO | P0 | M | |
 | UTXO-05 | Detail toolbar (known) | UTXO-01 | Open a UTXO | Toolbar shows its title and actions **(known: empty)** | P2 | M | |
-| UTXO-06 | Send from a UTXO | UTXO detail | ⋮ Send | Send opens with that UTXO (confirm coin control behaviour) | P1 | E | |
+| UTXO-06 | Send from a UTXO | UTXO detail | ⋮ Send | Send opens with that UTXO (confirm coin control behavior) | P1 | E | |
 | UTXO-07 | Filter | UTXO screen | Filter icon | Filters work. Reset restores | P2 | M | |
-| UTXO-08 | Label chips (#227) | UTXOs with labels | Look at rows | Labels shown per the scope-first rule, no stale chips | P2 | E | |
+| UTXO-08 | Label chips | UTXOs with labels | Look at rows | Labels shown per the scope-first rule, no stale chips | P2 | E | |
 
 ## 11. Receive (RCV)
 
 | ID | Title | Pre | Steps | Expected | P | Auto | Human |
 |---|---|---|---|---|---|---|---|
 | RCV-01 | Address + QR | Collection | Receive | tb1q… address and matching QR | P0 | M | |
-| RCV-02 | Address correct | RCV-01 | Compare with Ashigaru/Sparrow for the same key | Same address at the shown path | P0 | E | ✓ |
+| RCV-02 | Address correct | RCV-01 | Compare with Ashigaru for the same key | Same address at the shown path | P0 | E | ✓ |
 | RCV-03 | Next unused address | Address got funds | Reopen Receive after sync | Moves to the next unused index | P1 | E | ✓ |
 | RCV-04 | Copy | RCV-01 | Tap copy | Clipboard has exactly the address | P1 | M | |
 | RCV-05 | Share | RCV-01 | ⋮ Share | Share sheet with address/QR | P2 | M | |
@@ -231,7 +232,7 @@ The PIN is 5–8 digits (AccessFactory). Lock timeout is 15 min. No wrong-attemp
 | SEND-05 | Amount > balance | Send | Amount above available | Blocked with a message | P0 | M | |
 | SEND-06 | Zero / empty / too many decimals | Send | 0, empty, 0.123456789 | Blocked or limited to 8 decimals | P1 | M | |
 | SEND-07 | Dust output | Send | 0.00000300 | Refused as dust, or warns (confirm threshold) | P1 | M | |
-| SEND-08 | Max (tap the available amount) | Send | Tap the total | Fills the available minus blocked UTXOs. Composes with fee taken from the amount, no change | P0 | M | |
+| SEND-08 | Max (tap the available amount) | Send | Tap Total available amount | An explicit spend-all: the composed amount is the available total minus the miner fee, with no change (#622). A progress row may show "Verifying unspents with Dojo…" while compose runs. | P0 | M | |
 | SEND-09 | BTC ↔ fiat fields | Send | Type fiat, then BTC | Each converts correctly | P2 | M | |
 | SEND-10 | Fee Low/Normal/High | Send | Each priority | Rate and total fee shown. Normal sits between Low and High (see risks) | P1 | M | |
 | SEND-11 | Fee slider custom | Send | Drag the slider to 1 sat/vB and to max | Fee updates. PSBT uses it | P1 | M | |
@@ -252,7 +253,7 @@ The PIN is 5–8 digits (AccessFactory). Lock timeout is 15 min. No wrong-attemp
 | PSBT-03 | Share as text | EXPORT | Share as text | Share sheet with the text | P2 | M | |
 | PSBT-04 | Save as text file | EXPORT | Save as text file | File created and readable | P2 | E | |
 | PSBT-05 | Share as .psbt | EXPORT | Share as psbt | Valid binary PSBT | P1 | E | |
-| PSBT-06 | Save as .psbt | EXPORT | Save as psbt file | File opens in Sparrow | P1 | E | |
+| PSBT-06 | Save as .psbt | EXPORT | Save as psbt file | File opens in Ashigaru | P1 | E | |
 | PSBT-07 | PSBT contents | SEND-01 | Decode with `bitcoin-cli decodepsbt` | Inputs, outputs, fee, bip32 derivations and fingerprint right | P0 | E | |
 | PSBT-08 | Large PSBT QR | 10+ inputs | Compose | QR still animates and scans | P2 | E | |
 
@@ -292,11 +293,11 @@ The PIN is 5–8 digits (AccessFactory). Lock timeout is 15 min. No wrong-attemp
 | SET-03 | Import backup, all options | SET-01 blob | Fresh install → Import → paste → password → import | Collections, prefs, Dojo restored. Sync works | P0 | M | |
 | SET-04 | Import options individually | SET-01 | Untick Dojo / Preferences / Clear existing | Only the ticked parts change | P1 | M | |
 | SET-05 | Wrong backup password | SET-01 | Wrong password | "Incorrect password, please try again." | P0 | M | |
-| SET-06 | Corrupt backup | — | Truncated blob | Clear error, nothing changed | P1 | M | |
+| SET-06 | Corrupt backup | — | Truncated blob | Import options appear; Start shows "Incorrect password, please try again"; nothing imported (accepted for 6.0.0) | P1 | M | |
 | SET-07 | Import Dojo over Tor retry | Tor just started | Import with Dojo | "Waiting for Tor circuit… (attempt x of 3)". Then success or a clear failure | P1 | E | |
 | SET-08 | Restore from the first-run menu | Fresh install | ⋮ Restore | Opens the import | P2 | M | |
 | SET-09 | Export BIP-329 labels | Labels exist | Export Labels | Valid JSONL file | P2 | E | |
-| SET-10 | Import BIP-329 labels (file) | JSONL from Sparrow or Ashigaru Desktop | Import Labels | Labels appear on txs/UTXOs | P2 | E | |
+| SET-10 | Import BIP-329 labels (file) | JSONL from Ashigaru Desktop or another BIP-329 wallet | Import Labels | Labels appear on txs/UTXOs | P2 | E | |
 | SET-11 | Import labels by QR | BIP-329 animated UR or BBQr | Import Labels (QR) | Same as SET-10 | P2 | E | |
 | SET-12 | Explorer selection | Settings → Explorer | Switch, then open a tx | Opens the chosen explorer | P2 | M | |
 | SET-13 | Erase all data | Data | Erase all Sentinel data → PIN → confirm | Back to first run. No keys, Dojo, PIN left | P0 | M | |
@@ -384,8 +385,8 @@ Run with `adb shell monkey -p com.samourai.sentinel.staging --pct-syskeys 0 -s <
 | Priority | Cases |
 |---|---|
 | P0 | 74 |
-| P1 | 94 |
-| P2 | 56 |
+| P1 | 95 |
+| P2 | 55 |
 | **Total** | **224** |
 
-Maestro candidates (M): 113. Exploratory only (E): 111. Needs a human (✓): 34.
+Maestro candidates (M): 114. Exploratory only (E): 110. Needs a human (✓): 34.
