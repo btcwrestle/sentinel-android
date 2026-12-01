@@ -111,6 +111,7 @@ class SweepPrivKeyFragment : GenericBottomSheet {
     private val previewBottomSheet = PreviewBottomSheet()
     private var pubKeyString = ""
     var privKeyReader: PrivKeyReader? = null
+    private var utxoLookup: Job? = null
     private var _binding: FragmentBottomsheetViewPagerBinding? = null
     private val binding get() = _binding!!
 
@@ -175,16 +176,18 @@ class SweepPrivKeyFragment : GenericBottomSheet {
 
 
     private fun validate(payload: String) {
+        // A second Next while the first lookup is still running replaces
+        // it, so a stale key can't land in the preview.
+        utxoLookup?.cancel()
+        utxoLookup = null
         setSweepValidationLoading(view, true)
         when {
             PrivKeyReader(payload.trim(), SentinelState.getNetworkParam()).format != null -> {
-                privKeyReader = PrivKeyReader(payload.trim(), SentinelState.getNetworkParam())
-                apiScope.launch {
+                val reader = PrivKeyReader(payload.trim(), SentinelState.getNetworkParam())
+                privKeyReader = reader
+                utxoLookup = apiScope.launch {
                     try {
-                        withContext(Dispatchers.Default) {
-                            findUTXOs()
-                            previewBottomSheet.setPrivKeyReader(privKeyReader!!)
-                        }
+                        findUTXOs(reader)
                     } catch (e: ApiService.ApiNotConfigured) {
                         // #125: fetchAddressForSweep (:175) -> getWallet -> buildClient
                         // -> getAPIUrl (:318/:326) on an unpaired install, with no catch
@@ -209,36 +212,49 @@ class SweepPrivKeyFragment : GenericBottomSheet {
         }
     }
 
-    private suspend fun findUTXOs(timelockDerivationIndex: Int = -1) {
+    /**
+     * Checks every address format before the collection picker is shown.
+     * The picker used to appear on the first format with UTXOs while the
+     * rest were still being checked over Tor, before the preview had the
+     * key, so an early pick of a wallet collection closed the preview
+     * without a word. The key-entry page keeps its loading card until the
+     * loop is done, and the preview gets its full state on Main before
+     * the pager moves.
+     */
+    private suspend fun findUTXOs(reader: PrivKeyReader, timelockDerivationIndex: Int = -1) {
         val apiService: ApiService by KoinJavaComponent.inject(ApiService::class.java)
-        var foundUTXO = false
+        var found: Pair<BipFormat, MutableList<UnspentOutput>>? = null
         withContext(Dispatchers.IO) {
             val bipFormats: Collection<BipFormat> = getBipFormats(timelockDerivationIndex)
             bipFormats.forEach {
-                val address = it.getToAddress(privKeyReader!!.key, privKeyReader!!.params)
+                val address = it.getToAddress(reader.key, reader.params)
                 // No runBlocking: this is already inside withContext(Dispatchers.IO)
                 // within a suspend function, so it can simply await. runBlocking here
                 // pinned the thread and could deadlock.
                 val items = apiService.fetchAddressForSweep(address)
                 if (items.isNotEmpty()) {
-                    previewBottomSheet.setUTXOList(items)
-                    previewBottomSheet.setBipFormat(it)
-                    binding.pager.setCurrentItem(1, true)
-                    foundUTXO = true
+                    // Same as before: the last format with UTXOs is the one swept.
+                    found = it to items
                 }
             }
-            if (!foundUTXO) {
-                if (isAdded && activity != null) {
-                    requireActivity().runOnUiThread {
-                        Toast.makeText(
-                            context,
-                            "This private key doesn't have any UTXOs",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }
+        }
+        withContext(Dispatchers.Main) {
+            if (!isAdded || activity == null) return@withContext
+            val result = found
+            if (result == null) {
+                Toast.makeText(
+                    context,
+                    "This private key doesn't have any UTXOs",
+                    Toast.LENGTH_SHORT
+                ).show()
                 dismiss()
+                return@withContext
             }
+            previewBottomSheet.setUTXOList(result.second)
+            previewBottomSheet.setBipFormat(result.first)
+            previewBottomSheet.setPrivKeyReader(reader)
+            setSweepValidationLoading(view, false)
+            binding.pager.setCurrentItem(1, true)
         }
     }
 
