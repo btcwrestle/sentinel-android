@@ -162,6 +162,8 @@ class SendFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        cancelQr()
+        reviewPending = false
         activity?.window?.releaseHideUntrustedOverlays(this)
         super.onDestroyView()
     }
@@ -1914,12 +1916,6 @@ class SendFragment : Fragment() {
         viewModel.clearReviewedPsbt()
         unsignedScreen.tryClose()
         toast(R.string.send_qr_failed)
-    }
-
-    override fun onDestroyView() {
-        cancelQr()
-        reviewPending = false
-        super.onDestroyView()
     }
 
     private fun generateQRCode(uri: String) {
