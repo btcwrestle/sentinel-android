@@ -159,6 +159,7 @@ ALLOW: dict[str, str] = {
     'androidx.profileinstaller.ProfileInstaller': 'Third-party library logging. No wallet data. A class that is not in this list fails the build.',
     'androidx.profileinstaller.ProfileInstaller$2': 'Third-party library logging. No wallet data. A class that is not in this list fails the build.',
     'androidx.recyclerview.widget.GridLayoutManager': 'Third-party library logging. No wallet data. A class that is not in this list fails the build.',
+    'androidx.recyclerview.widget.ItemTouchHelper': 'Third-party library logging. No wallet data. A class that is not in this list fails the build.',
     'androidx.recyclerview.widget.LinearLayoutManager': 'Third-party library logging. No wallet data. A class that is not in this list fails the build.',
     'androidx.recyclerview.widget.RecyclerView': 'Third-party library logging. No wallet data. A class that is not in this list fails the build.',
     'androidx.recyclerview.widget.RecyclerView$SmoothScroller': 'Third-party library logging. No wallet data. A class that is not in this list fails the build.',
