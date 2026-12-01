@@ -833,6 +833,7 @@ class HomeActivity : SentinelActivity() {
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
         if (!SentinelState.checkedClipBoard) {
             SentinelState.checkedClipBoard = true
         }
