@@ -49,6 +49,8 @@ import com.samourai.sentinel.ui.utils.startDocumentPickerForResult
 import com.samourai.sentinel.ui.utils.showFloatingSnackBar
 import com.samourai.sentinel.ui.views.KdfProgressOverlay
 import com.samourai.sentinel.ui.views.LockScreenDialog
+import com.samourai.sentinel.ui.views.acquireHideUntrustedOverlays
+import com.samourai.sentinel.ui.views.refuseObscuredTouches
 import com.samourai.sentinel.util.ExportImportUtil
 import com.samourai.sentinel.util.ImportLimits
 import com.samourai.sentinel.util.ImportTooLargeException
@@ -170,6 +172,11 @@ class ImportBackUpActivity : SentinelActivity() {
         binding = ActivityImportBackUpBinding.inflate(layoutInflater)
         val view = binding.root
         setContentView(view)
+        // #565: Import start is on this Activity window. The PIN pad
+        // also acquires the same window; dismissing the pad must not
+        // clear this hide.
+        window.acquireHideUntrustedOverlays(this)
+        binding.importStartBtn.refuseObscuredTouches()
         // Registered before any pad transaction so a restored pad's
         // view is observed when it is created.
         supportFragmentManager.registerFragmentLifecycleCallbacks(importPadLifecycle, false)
