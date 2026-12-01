@@ -161,6 +161,7 @@ class InputBottomSheet() : GenericBottomSheet() {
         val textInputLayout = view.findViewById<TextInputLayout>(R.id.bottomSheetInputFieldLayout)
         val textInput = view.findViewById<TextInputEditText>(R.id.bottomSheetInputField)
         val positiveButton = view.findViewById<MaterialButton>(R.id.bottomSheetConfirmPositiveBtn)
+        positiveButton?.refuseObscuredTouches()
 
         positiveButton?.text = buttonLabel
         textInputLayout?.hint = hint
@@ -292,6 +293,7 @@ class ConfirmBottomSheet : GenericBottomSheet() {
         super.onViewCreated(view, savedInstanceState)
         val positiveButton = view.findViewById<MaterialButton>(R.id.bottomSheetConfirmPositiveBtn);
         val negativeButton = view.findViewById<MaterialButton>(R.id.bottomSheetConfirmNegativeBtn);
+        positiveButton?.refuseObscuredTouches()
         view?.findViewById<TextView>(R.id.bottomSheetConfirmMessage)?.text = message;
 
         positiveButton?.text = positiveText

@@ -56,6 +56,9 @@ import com.samourai.sentinel.ui.utils.startDocumentPickerForResult
 import com.samourai.sentinel.util.FormatsUtil
 import com.samourai.sentinel.util.MonetaryUtil
 import com.samourai.sentinel.util.UtxoMetaUtil
+import com.samourai.sentinel.ui.views.acquireHideUntrustedOverlays
+import com.samourai.sentinel.ui.views.refuseObscuredTouches
+import com.samourai.sentinel.ui.views.releaseHideUntrustedOverlays
 import com.samourai.sentinel.util.figuresFor
 import com.samourai.wallet.util.FormatsUtilGeneric
 import com.samourai.wallet.util.XPUB
@@ -128,6 +131,11 @@ class SendFragment : Fragment() {
         return view
     }
 
+    override fun onDestroyView() {
+        activity?.window?.releaseHideUntrustedOverlays(this)
+        super.onDestroyView()
+    }
+
     override fun onResume() {
         // #385: Broadcast is its own activity. The latch stays held from
         // the tap until this fragment is on screen again, so a second
@@ -149,6 +157,13 @@ class SendFragment : Fragment() {
     @RequiresApi(Build.VERSION_CODES.R)
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        // #565: compose and the in-sheet broadcast confirm refuse
+        // obscured taps; the host Activity window hides overlays on
+        // API 31+. Released in onDestroyView so Collection Details
+        // does not keep the hide after Send leaves.
+        activity?.window?.acquireHideUntrustedOverlays(this)
+        fragmentSpendBinding.composeBtn.refuseObscuredTouches()
+        fragmentSpendBinding.fragmentBroadcastTx.broadCastTransactionBtn.refuseObscuredTouches()
         context?.cacheDir?.let { viewModel.bindShareCache(it) }
 
         parentFragmentManager.setFragmentResultListener(REQUEST_SCAN_PAYMENT, viewLifecycleOwner) { _, bundle ->

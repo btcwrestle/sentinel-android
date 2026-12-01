@@ -1,44 +1,32 @@
 package com.samourai.sentinel.ui.views
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
 /**
- * #565, JVM side: the destructive confirms and the PIN pads refuse
- * obscured taps. `filterTouchesWhenObscured` drops any touch whose
- * window is partly or fully covered, so an app holding
- * SYSTEM_ALERT_WINDOW cannot decoy the user into tapping Yes /
- * Pair / the PIN confirm through its overlay.
- *
- * The window hardening is the same gate as ScreenshotPolicy's
- * FLAG_SECURE: `setHideOverlayWindows(true)` on the sheet window
- * (API 31+) and on the pre-pair dialog window, so untrusted
- * overlays cannot draw over the sheet at all on recent Android.
- * A Robolectric inflate would not read the flag - it is a
- * ViewGroup attribute resolved at XML parse time - so the source
- * shape is pinned, the same idiom CollectionRowGreyRenderTest
- * uses for its layouts.
+ * #565, JVM side: the destructive confirms, the PIN pads, and the
+ * money-path confirms refuse obscured taps. Source-shape pins, the
+ * same idiom CollectionRowGreyRenderTest uses for its layouts.
+ * Runtime dispatch of obscured MotionEvents lives in
+ * [ObscuredTouchesTest] and [HideOverlayWindowsTest].
  */
 class ConfirmSheetsTapjackingTest {
 
     @Test
     fun `every confirm arm layout refuses obscured taps`() {
-        // The shared confirm sheet: Erase all Sentinel data, Remove
-        // key, Delete collection, Remove Dojo.
         val confirm = source("app/src/main/res/layout/content_bottom_sheet_confirm.xml")
         val positive = confirm.substringAfter("bottomSheetConfirmPositiveBtn")
             .substringBefore("</com.google.android.material.button.MaterialButton>")
         assertTrue(positive.contains("""android:filterTouchesWhenObscured="true""""))
 
-        // The input sheet's confirming arm (set Dojo manually).
         val input = source("app/src/main/res/layout/content_bottom_sheet_input.xml")
         val inputPositive = input.substringAfter("bottomSheetConfirmPositiveBtn")
             .substringBefore("</com.google.android.material.button.MaterialButton>")
         assertTrue(inputPositive.contains("""android:filterTouchesWhenObscured="true""""))
 
-        // The pairing-password decrypt arm.
         val pairing = source("app/src/main/res/layout/content_pairing_password.xml")
         val decrypt = pairing.substringAfter("pairingPasswordDecryptBtn")
             .substringBefore("</com.google.android.material.button.MaterialButton>")
@@ -48,37 +36,87 @@ class ConfirmSheetsTapjackingTest {
     @Test
     fun `every pin pad key and the confirm refuse obscured taps`() {
         val keypad = source("app/src/main/res/layout/fragment_keypad_view.xml")
-        // 10 digits + back + confirm: 12 tappable keys.
         assertEquals(12, Regex("""android:id="@\+id/t[a-z]+"""").findAll(keypad).count())
         assertEquals(
             12,
             Regex("""android:filterTouchesWhenObscured="true"""").findAll(keypad).count(),
         )
+        // L1: the 5-key must keep the same label color as its neighbours.
+        val te = keypad.substringAfter("""android:id="@+id/te"""")
+            .substringBefore("""android:id="@+id/td"""")
+        assertTrue(te.contains("""android:textColor="@color/primary_light""""))
     }
 
     @Test
-    fun `the sheet and pre-pair dialog windows refuse overlay drawing`() {
+    fun `money-path confirm layouts refuse obscured taps`() {
+        val cases = listOf(
+            "app/src/main/res/layout/content_sweep_preview.xml" to "sweepBtn",
+            "app/src/main/res/layout/fragment_broadcast_tx.xml" to "broadCastTransactionBtn",
+            "app/src/main/res/layout/layout_broadcast_bottom_sheet.xml" to "broadCastTransactionBtn",
+            "app/src/main/res/layout/fragment_broadcast_tx_dialog.xml" to "broadCastTransactionBtn",
+            "app/src/main/res/layout/fragment_spend.xml" to "composeBtn",
+            "app/src/main/res/layout/activity_import_back_up.xml" to "importStartBtn",
+        )
+        for ((path, id) in cases) {
+            val xml = source(path)
+            val after = xml.substringAfter("""android:id="@+id/$id"""")
+            val block = after.substringBefore("/>")
+            assertTrue("$id in $path", block.contains("""android:filterTouchesWhenObscured="true""""))
+        }
+    }
+
+    @Test
+    fun `the sheet, pre-pair dialog, PIN pad and money-path windows refuse overlay drawing`() {
         val helper = source("app/src/main/java/com/samourai/sentinel/ui/views/HideOverlayWindows.kt")
         assertTrue(helper.contains("setHideOverlayWindows(true)"))
         assertTrue(helper.contains("Build.VERSION.SDK_INT < 31"))
-        assertTrue(helper.contains("Manifest.permission.HIDE_OVERLAY_WINDOWS"))
-        assertTrue(helper.contains("checkSelfPermission"))
+        assertTrue(helper.contains("catch (_: SecurityException)"))
+        val hideBody = helper.substringAfter("internal fun Window.hideUntrustedOverlays()")
+            .substringBefore("internal fun Window.showUntrustedOverlays()")
+        assertFalse(hideBody.contains("checkSelfPermission"))
+        assertTrue(helper.contains("acquireHideUntrustedOverlays"))
+        assertTrue(helper.contains("releaseHideUntrustedOverlays"))
 
         val sheets = source("app/src/main/java/com/samourai/sentinel/ui/views/BottomSheetDialogs.kt")
         val onCreateDialog = sheets.substringAfter("override fun onCreateDialog")
             .substringBefore("companion object")
         assertTrue(onCreateDialog.contains("hideUntrustedOverlays()"))
+        assertTrue(sheets.contains("positiveButton?.refuseObscuredTouches()"))
 
         val prePair = source("app/src/main/java/com/samourai/sentinel/ui/dojo/DojoConfigureBottomSheet.kt")
-        val afterShow = prePair.substringAfter("dialog.show()")
-            .substringBefore("if (signer != null)")
-        assertTrue(afterShow.contains("hideUntrustedOverlays()"))
+        val prePairHook = prePair.substringAfter("dialog.setCanceledOnTouchOutside(false)")
+            .substringBefore("pairingConfirmDialog?.dismiss()")
+        assertTrue(prePairHook.contains("hideUntrustedOverlays()"))
+        assertTrue(prePairHook.contains("refuseObscuredTouches()"))
+        assertTrue(prePairHook.contains("BUTTON_POSITIVE"))
+        assertTrue(prePairHook.contains("BUTTON_NEGATIVE"))
 
-        // Required for the call to succeed on API 31+. Without this
-        // normal permission the framework throws SecurityException
-        // and overlays are never hidden.
+        val lock = source("app/src/main/java/com/samourai/sentinel/ui/views/LockScreenDialog.kt")
+        assertTrue(lock.contains("acquireHideUntrustedOverlays(this)"))
+        assertTrue(lock.contains("releaseHideUntrustedOverlays(this)"))
+
+        val keypad = source("app/src/main/java/com/samourai/sentinel/ui/views/PinEntryView.java")
+        assertTrue(keypad.contains("ObscuredTouches.refuse(key)"))
+
         val manifest = source("app/src/main/AndroidManifest.xml")
         assertTrue(manifest.contains("""android.permission.HIDE_OVERLAY_WINDOWS"""))
+
+        val send = source("app/src/main/java/com/samourai/sentinel/ui/collectionDetails/send/SendFragment.kt")
+        assertTrue(send.contains("acquireHideUntrustedOverlays(this)"))
+        assertTrue(send.contains("composeBtn.refuseObscuredTouches()"))
+        assertTrue(send.contains("broadCastTransactionBtn.refuseObscuredTouches()"))
+        assertTrue(send.contains("releaseHideUntrustedOverlays(this)"))
+
+        val broadcast = source("app/src/main/java/com/samourai/sentinel/ui/broadcast/BroadcastTx.kt")
+        assertTrue(broadcast.contains("acquireHideUntrustedOverlays(this)"))
+        assertTrue(broadcast.contains("broadCastTransactionBtn.refuseObscuredTouches()"))
+
+        val importActivity = source("app/src/main/java/com/samourai/sentinel/ui/settings/ImportBackUpActivity.kt")
+        assertTrue(importActivity.contains("acquireHideUntrustedOverlays(this)"))
+        assertTrue(importActivity.contains("importStartBtn.refuseObscuredTouches()"))
+
+        val sweep = source("app/src/main/java/com/samourai/sentinel/ui/tools/sweep/SweepPrivKeyFragment.kt")
+        assertTrue(sweep.contains("sweepBtn.refuseObscuredTouches()"))
     }
 
     private fun source(relative: String): String {

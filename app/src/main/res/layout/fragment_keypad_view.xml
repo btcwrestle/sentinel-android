@@ -101,6 +101,7 @@
         android:background="@drawable/rounded_rectangle_pinview"
         android:filterTouchesWhenObscured="true"
         android:stateListAnimator="@null"
+        android:textColor="@color/primary_light"
         android:textSize="42sp"
         android:typeface="sans"
         app:layout_constraintBottom_toBottomOf="@+id/td"

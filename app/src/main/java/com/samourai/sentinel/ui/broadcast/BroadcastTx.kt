@@ -33,6 +33,8 @@ import com.samourai.sentinel.ui.utils.permissionResultOf
 import com.samourai.sentinel.ui.utils.shouldAdmitScan
 import com.samourai.sentinel.ui.utils.startDocumentPickerForResult
 import com.samourai.sentinel.ui.views.SuccessfulBottomSheet
+import com.samourai.sentinel.ui.views.acquireHideUntrustedOverlays
+import com.samourai.sentinel.ui.views.refuseObscuredTouches
 import com.samourai.sentinel.util.ImportLimits
 import com.samourai.sentinel.util.ImportTooLargeException
 import com.samourai.wallet.psbt.PSBT
@@ -121,6 +123,10 @@ class BroadcastTx : SentinelActivity() {
         binding = LayoutBroadcastBottomSheetBinding.inflate(layoutInflater)
         val view = binding.root
         setContentView(view)
+        // #565: the broadcast confirm is on this Activity window, not a
+        // hardened sheet.
+        window.acquireHideUntrustedOverlays(this)
+        binding.broadCastTransactionBtn.refuseObscuredTouches()
 
         window.statusBarColor = ContextCompat.getColor(this, R.color.v3_background)
         binding.materialToolbar.setNavigationOnClickListener {

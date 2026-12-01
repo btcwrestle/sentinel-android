@@ -52,6 +52,7 @@ import com.samourai.sentinel.ui.utils.shouldAdmitScan
 import com.samourai.sentinel.ui.views.GenericBottomSheet
 import com.samourai.sentinel.ui.views.applyScannerScreenshotPolicy
 import com.samourai.sentinel.ui.views.hideUntrustedOverlays
+import com.samourai.sentinel.ui.views.refuseObscuredTouches
 import com.samourai.sentinel.util.ImportLimits
 import com.samourai.sentinel.util.OkHttpLogRedaction
 import com.samourai.sentinel.util.apiScope
@@ -1157,13 +1158,19 @@ class DojoConfigureBottomSheet : GenericBottomSheet() {
         dialog.setCanceledOnTouchOutside(false)
         // A setMessage message is read with the dialog; this one sits in the
         // custom view, so screen readers are told it when the dialog opens.
-        dialog.setOnShowListener { messageView.announceForAccessibility(message) }
+        // #565: hide overlays on the dialog window before and on show,
+        // and refuse fully / partially obscured taps on Pair and Don't
+        // pair so pre-31 still has a view-level filter.
+        dialog.window?.hideUntrustedOverlays()
+        dialog.setOnShowListener {
+            messageView.announceForAccessibility(message)
+            dialog.window?.hideUntrustedOverlays()
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.refuseObscuredTouches()
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.refuseObscuredTouches()
+        }
         pairingConfirmDialog?.dismiss()
         pairingConfirmDialog = dialog
         dialog.show()
-        // #565: Pair/Don't pair refuse overlay drawing while the
-        // pre-pair confirm is up; the layout flags cover the pads.
-        dialog.window?.hideUntrustedOverlays()
         // The signer's PayNym avatar and +name, looked up now that the dialog
         // is open, from the signed code, over Tor only (PayNymLookup). This
         // goes to PayNym's onion, not to the Dojo: the Dojo still sees

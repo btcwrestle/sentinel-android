@@ -59,6 +59,7 @@ import com.samourai.sentinel.ui.utils.PrefsUtil
 import com.samourai.sentinel.ui.utils.RecyclerViewItemDividerDecorator
 import com.samourai.sentinel.ui.utils.shouldAdmitScan
 import com.samourai.sentinel.ui.views.GenericBottomSheet
+import com.samourai.sentinel.ui.views.refuseObscuredTouches
 import com.samourai.sentinel.ui.views.SuccessfulBottomSheet
 import com.samourai.sentinel.util.ImportLimits
 import com.samourai.sentinel.util.apiScope
@@ -702,6 +703,7 @@ class PreviewBottomSheet : GenericBottomSheet() {
             binding.changePubkey.visibility = View.GONE
         }
 
+        binding.sweepBtn.refuseObscuredTouches()
         binding.sweepBtn.setOnClickListener {
             apiScope.launch {
                 // #477 (leg 4): verify every claimed utxo against the chain

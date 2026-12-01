@@ -95,6 +95,11 @@ class LockScreenDialog() : DialogFragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         requireActivity().window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // #565: the pad is added into the Activity content, so the
+        // host window is the one overlays can cover. Hide them while
+        // the pad is showing (unlock, set, confirm, remove, export
+        // erase, import PIN).
+        requireActivity().window.acquireHideUntrustedOverlays(this)
         binding.pinEntryView.setConfirmClickListener {
             val pin = userInput.toString()
             val key = requestKey
@@ -144,17 +149,21 @@ class LockScreenDialog() : DialogFragment() {
     }
 
     override fun onDestroyView() {
-        restoreHostScreenshotPolicy()
+        restoreHostWindowProtections()
         super.onDestroyView()
     }
 
     /**
-     * #511: the pad added FLAG_SECURE to the host window. Another pad
-     * still on screen (the set/confirm stack) keeps it. Otherwise the
-     * host goes back to Disable Screenshots.
+     * #511 / #565: the pad added FLAG_SECURE and hide-overlays to the
+     * host window. Another pad still on screen (the set/confirm stack)
+     * keeps both. Hide-overlays is refcounted so Import / Broadcast /
+     * Send, which also acquire the host window, are not cleared when
+     * the pad leaves. FLAG_SECURE otherwise goes back to Disable
+     * Screenshots.
      */
-    private fun restoreHostScreenshotPolicy() {
+    private fun restoreHostWindowProtections() {
         val host = activity ?: return
+        host.window.releaseHideUntrustedOverlays(this)
         if (host.hasShowingLockScreen(except = this)) return
         host.window.applyScreenshotPolicy(prefsUtil.displaySecure == true)
     }
