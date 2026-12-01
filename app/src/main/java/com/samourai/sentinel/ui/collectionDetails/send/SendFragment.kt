@@ -1940,14 +1940,15 @@ class SendFragment : Fragment() {
                 // A review that moved on while this build ran is not ours
                 // to draw.
                 if (!isReviewedPsbt(bytes)) return@withContext
-                // #711: the fingerprint of the bytes this QR encodes
-                // - the same verified snapshot the review exports.
-                showPsbtFingerprint(binding, bytes)
                 if (ur == null) {
                     Timber.e("QR: the reviewed PSBT did not decode")
                     failReview()
                     return@withContext
                 }
+                // #711: the fingerprint of the bytes this QR encodes
+                // - the same verified snapshot the review exports.
+                // Paint only once the QR itself is going to draw.
+                showPsbtFingerprint(binding, bytes)
                 val qr = binding.fragmentBroadcastTx.psbtQRCode
                 // The review opens once the frames of THIS snapshot land.
                 qr.setOnFramesReadyListener {

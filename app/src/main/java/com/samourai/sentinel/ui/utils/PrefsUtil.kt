@@ -7,6 +7,7 @@ import com.samourai.sentinel.data.repository.FeeRepository
 import com.samourai.sentinel.ui.webview.ExplorerBinding
 import org.json.JSONObject
 import timber.log.Timber
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.reflect.KMutableProperty
 import kotlin.reflect.KProperty
 import kotlin.reflect.full.declaredMemberProperties
@@ -256,7 +257,7 @@ abstract class Preferences(private var context: Context, private val name: Strin
         context.getSharedPreferences(name ?: javaClass.simpleName, Context.MODE_PRIVATE)
     }
 
-    private val listeners = mutableListOf<SharedPrefsListener>()
+    private val listeners = CopyOnWriteArrayList<SharedPrefsListener>()
 
     abstract class PrefDelegate<T>(val prefKey: String?) {
         abstract operator fun getValue(thisRef: Any?, property: KProperty<*>): T
