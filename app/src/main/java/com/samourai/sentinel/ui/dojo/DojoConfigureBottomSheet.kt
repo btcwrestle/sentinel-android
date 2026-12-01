@@ -51,6 +51,7 @@ import com.samourai.sentinel.ui.utils.permissionResultOf
 import com.samourai.sentinel.ui.utils.shouldAdmitScan
 import com.samourai.sentinel.ui.views.GenericBottomSheet
 import com.samourai.sentinel.ui.views.applyScannerScreenshotPolicy
+import com.samourai.sentinel.ui.views.hideUntrustedOverlays
 import com.samourai.sentinel.util.ImportLimits
 import com.samourai.sentinel.util.OkHttpLogRedaction
 import com.samourai.sentinel.util.apiScope
@@ -1162,9 +1163,7 @@ class DojoConfigureBottomSheet : GenericBottomSheet() {
         dialog.show()
         // #565: Pair/Don't pair refuse overlay drawing while the
         // pre-pair confirm is up; the layout flags cover the pads.
-        if (Build.VERSION.SDK_INT >= 31) {
-            dialog.window?.setHideOverlayWindows(true)
-        }
+        dialog.window?.hideUntrustedOverlays()
         // The signer's PayNym avatar and +name, looked up now that the dialog
         // is open, from the signed code, over Tor only (PayNymLookup). This
         // goes to PayNym's onion, not to the Dojo: the Dojo still sees

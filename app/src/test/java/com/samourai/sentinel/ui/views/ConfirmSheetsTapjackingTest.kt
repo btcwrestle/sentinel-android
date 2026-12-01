@@ -58,16 +58,27 @@ class ConfirmSheetsTapjackingTest {
 
     @Test
     fun `the sheet and pre-pair dialog windows refuse overlay drawing`() {
+        val helper = source("app/src/main/java/com/samourai/sentinel/ui/views/HideOverlayWindows.kt")
+        assertTrue(helper.contains("setHideOverlayWindows(true)"))
+        assertTrue(helper.contains("Build.VERSION.SDK_INT < 31"))
+        assertTrue(helper.contains("Manifest.permission.HIDE_OVERLAY_WINDOWS"))
+        assertTrue(helper.contains("checkSelfPermission"))
+
         val sheets = source("app/src/main/java/com/samourai/sentinel/ui/views/BottomSheetDialogs.kt")
         val onCreateDialog = sheets.substringAfter("override fun onCreateDialog")
             .substringBefore("companion object")
-        assertTrue(onCreateDialog.contains("setHideOverlayWindows(true)"))
-        assertTrue(onCreateDialog.contains("Build.VERSION.SDK_INT >= 31"))
+        assertTrue(onCreateDialog.contains("hideUntrustedOverlays()"))
 
         val prePair = source("app/src/main/java/com/samourai/sentinel/ui/dojo/DojoConfigureBottomSheet.kt")
         val afterShow = prePair.substringAfter("dialog.show()")
             .substringBefore("if (signer != null)")
-        assertTrue(afterShow.contains("setHideOverlayWindows(true)"))
+        assertTrue(afterShow.contains("hideUntrustedOverlays()"))
+
+        // Required for the call to succeed on API 31+. Without this
+        // normal permission the framework throws SecurityException
+        // and overlays are never hidden.
+        val manifest = source("app/src/main/AndroidManifest.xml")
+        assertTrue(manifest.contains("""android.permission.HIDE_OVERLAY_WINDOWS"""))
     }
 
     private fun source(relative: String): String {
