@@ -24,7 +24,9 @@ import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.button.MaterialButton
 import com.samourai.sentinel.R
+import com.samourai.sentinel.tor.EnumTorState
 import com.samourai.sentinel.tor.SentinelTorManager
+import com.samourai.sentinel.tor.TorRouting
 import com.samourai.sentinel.ui.utils.PrefsUtil
 import com.samourai.sentinel.ui.views.GenericBottomSheet
 import kotlinx.coroutines.CancellationException
@@ -65,12 +67,17 @@ class CommunityDojoListBottomSheet() : GenericBottomSheet() {
     private lateinit var progressBar: ProgressBar
     private lateinit var statusText: TextView
     private lateinit var retryButton: MaterialButton
+    private lateinit var torOff: View
+    private lateinit var enableTorButton: MaterialButton
     private lateinit var changeAddressButton: MaterialButton
     private lateinit var banner: LinearLayout
     private lateinit var bannerText: TextView
     private lateinit var bannerRetry: MaterialButton
 
     private var fetchInFlight = false
+
+    /** True while "Tor is still starting (n%)…" is shown after the Tor wait limit. */
+    private var torStillStarting = false
 
     /** The directory this sheet reads; re-read when the address changes. */
     private var source: String = DojoBayConstants.BASE_URL
@@ -112,7 +119,6 @@ class CommunityDojoListBottomSheet() : GenericBottomSheet() {
     private val adapter: CommunityDojoAdapter = CommunityDojoAdapter(
         onSelect = { item -> selectListing(item) },
         onCopy = { item -> copyPairingJson(item) },
-        onOpenPayNym = { code -> context?.let { PayNymPage.openSigner(it, lifecycleScope, code) } },
     )
 
     /**
@@ -176,6 +182,8 @@ class CommunityDojoListBottomSheet() : GenericBottomSheet() {
         progressBar = view.findViewById(R.id.communityDojoProgress)
         statusText = view.findViewById(R.id.communityDojoStatusText)
         retryButton = view.findViewById(R.id.communityDojoRetryButton)
+        torOff = view.findViewById(R.id.communityDojoTorOff)
+        enableTorButton = view.findViewById(R.id.communityDojoEnableTor)
         changeAddressButton = view.findViewById(R.id.communityDojoChangeAddressButton)
         banner = view.findViewById(R.id.communityDojoBanner)
         bannerText = view.findViewById(R.id.communityDojoBannerText)
@@ -194,6 +202,7 @@ class CommunityDojoListBottomSheet() : GenericBottomSheet() {
         recyclerView.adapter = adapter
         retryButton.setOnClickListener { connectTorThenFetch() }
         bannerRetry.setOnClickListener { connectTorThenFetch() }
+        enableTorButton.setOnClickListener { turnOnTorAndFetch() }
         changeAddressButton.setOnClickListener { showAddressDialog() }
 
         loadCacheThenFetch()
@@ -274,8 +283,55 @@ class CommunityDojoListBottomSheet() : GenericBottomSheet() {
         return java.text.SimpleDateFormat(pattern, locale).format(Date(ms))
     }
 
-    private fun connectTorThenFetch() {
+    /**
+     * TURN ON TOR: enable Tor Routing the same way Settings does, then
+     * wait for Tor and fetch.
+     */
+    private fun turnOnTorAndFetch() {
+        if (!isAdded) return
+        // Same path as the Settings toggle: set the pref and start().
+        // TorRouting.enable just started Tor; publish() uses postValue so
+        // getTorState() can still read OFF on this frame — tell
+        // connectTorThenFetch not to call start() a second time.
+        TorRouting.enable(prefsUtil)
+        connectTorThenFetch(startIfOff = false)
+    }
+
+    /** Status and button for when the user's Tor Routing setting is off. */
+    private fun showTorRoutingOff() {
+        if (!isAdded) return
+        stopElapsedTicker()
+        banner.visibility = View.GONE
+        progressBar.visibility = View.GONE
+        statusText.visibility = View.GONE
+        retryButton.visibility = View.GONE
+        changeAddressButton.visibility = View.VISIBLE
+        torOff.visibility = View.VISIBLE
+        val savedNodes = cachedForNetwork()
+        if (savedNodes.isNotEmpty()) {
+            recyclerView.visibility = View.VISIBLE
+            adapter.submitList(savedNodes)
+        } else {
+            recyclerView.visibility = View.GONE
+        }
+    }
+
+    private fun hideTorOff() {
+        if (::torOff.isInitialized) torOff.visibility = View.GONE
+    }
+
+    /**
+     * Retry and the banner Retry share this entry. If Tor Routing is off
+     * and Tor is not already on, show the off state and do not start
+     * Tor or fetch. STARTING with the setting off is treated as off.
+     */
+    private fun connectTorThenFetch(startIfOff: Boolean = true) {
         if (fetchInFlight) return
+        if (!TorRouting.directoryMayUseTor(prefsUtil)) {
+            showTorRoutingOff()
+            return
+        }
+        torStillStarting = false
         directoryLoads++
         // State can say ON from a stale LiveData while the proxy object
         // is not (yet) available; require both to take the fast path.
@@ -292,9 +348,21 @@ class CommunityDojoListBottomSheet() : GenericBottomSheet() {
         // OFF for a few seconds after start(), which is not a failure
         // (CommunityDojoTorWait).
         showLoading(getString(R.string.community_dojo_waiting_tor), waitingForTor = true)
-        SentinelTorManager.setUp(requireContext().applicationContext as Application)
-        // #170: directory-fetch start, no stomp on the user's toggle.
-        SentinelTorManager.start()
+        // Captured at the start of this wait: if the user then turns
+        // routing off while Tor stays ON, the pending fetch is dropped.
+        // Opening with routing already off and Tor already on still
+        // follows today's path.
+        val routingWasOn = prefsUtil.enableTor == true
+        // Only start when Tor is OFF. Turn on Tor has just called
+        // start() through TorRouting.enable; a second start() here
+        // would reset the proxy and watchdog mid-bootstrap. STARTING
+        // or ON-but-not-ready just waits. setUp is only needed on
+        // that same OFF path (it is already done if Tor is running).
+        if (startIfOff && SentinelTorManager.getTorState().state == EnumTorState.OFF) {
+            SentinelTorManager.setUp(requireContext().applicationContext as Application)
+            // #170: directory-fetch start, no stomp on the user's toggle.
+            SentinelTorManager.start()
+        }
         var sawStart = false
         val liveData = SentinelTorManager.getTorStateLiveData()
         // One observer per sheet: a Retry must not stack another one.
@@ -311,11 +379,22 @@ class CommunityDojoListBottomSheet() : GenericBottomSheet() {
             // late ready still starts the fetch.
             delay(CommunityDojoTorWait.READY_LIMIT_MS - CommunityDojoTorWait.START_GRACE_MS)
             if (CommunityDojoTorWait.failsAfterReadyLimit(SentinelTorManager.isTorReady(), fetchInFlight)) {
-                renderTorFailure()
+                renderTorWaitLimit()
             }
         }
         liveData.observe(viewLifecycleOwner) { state ->
             sawStart = CommunityDojoTorWait.sawStart(state.state, sawStart)
+            // Keep the "still starting" percentage live until Tor is ready
+            // (the fetch replaces it) or stops (the failure replaces it as
+            // soon as Tor is stopping, #585 I3).
+            if (torStillStarting && !fetchInFlight) {
+                if (CommunityDojoTorWait.stillStartingEnds(state.state)) {
+                    renderTorFailure()
+                } else {
+                    CommunityDojoTorWait.stillStartingProgress(state.state, state.progressIndicator)
+                        ?.let { renderTorStillStarting(it) }
+                }
+            }
             when (CommunityDojoTorWait.onState(state.state, sawStart)) {
                 CommunityDojoTorWait.Action.FETCH_WHEN_READY -> {
                     // #135: this sheet has no transition dedupe, so every ON
@@ -327,12 +406,15 @@ class CommunityDojoListBottomSheet() : GenericBottomSheet() {
                     viewLifecycleOwner.lifecycleScope.launch {
                         if (SentinelTorManager.awaitTorReady()) {
                             torWaitJob?.cancel()
-                            if (!fetchInFlight && isAdded) {
-                                // Back to the loading state in case the
-                                // wait limit already showed the failure.
-                                showLoading(getString(R.string.community_dojo_connecting_tor))
-                                fetchDirectory()
+                            if (!isAdded || fetchInFlight) return@launch
+                            if (routingWasOn && prefsUtil.enableTor != true) {
+                                showTorRoutingOff()
+                                return@launch
                             }
+                            // Back to the loading state in case the
+                            // wait limit already showed the failure.
+                            showLoading(getString(R.string.community_dojo_connecting_tor))
+                            fetchDirectory()
                         }
                     }
                 }
@@ -347,9 +429,52 @@ class CommunityDojoListBottomSheet() : GenericBottomSheet() {
         }
     }
 
+    /**
+     * The "Waiting for Tor…" limit passed with no fetch. A bootstrap that is
+     * past 0 % is still running (a first start can take minutes, #581), so
+     * say so with its percentage instead of "Tor is not connected". The
+     * observer keeps listening and fetches as soon as Tor is ready.
+     */
+    private fun renderTorWaitLimit() {
+        val tor = SentinelTorManager.getTorState()
+        val progress = CommunityDojoTorWait.stillStartingProgress(tor.state, tor.progressIndicator)
+        if (progress == null) renderTorFailure() else renderTorStillStarting(progress)
+    }
+
+    /** Same layout and buttons as the Tor failure, with the live bootstrap percentage. */
+    private fun renderTorStillStarting(progress: Int) {
+        if (!isAdded) return
+        torStillStarting = true
+        val display = CommunityDojoDisplay.afterFailure(
+            CommunityDojoRepository.Failure.TOR_UNAVAILABLE,
+            cached,
+            source,
+            prefsUtil.dojoBayPinnedCode,
+            currentNetwork(),
+            attempts = 0,
+        )
+        if (display is CommunityDojoDisplay.Cached) {
+            showList(
+                display.dojos,
+                bannerMessage = getString(
+                    R.string.community_dojo_cached_tor_starting,
+                    formatDate(display.fetchedAtMs),
+                    progress,
+                ),
+            )
+        } else {
+            showMessage(
+                getString(R.string.community_dojo_tor_still_starting, progress),
+                canRetry = true,
+                canChangeAddress = true,
+            )
+        }
+    }
+
     /** Tor is not available: the saved list, if any, stays up with the indicator. */
     private fun renderTorFailure() {
         if (!isAdded) return
+        torStillStarting = false
         render(
             CommunityDojoDisplay.afterFailure(
                 CommunityDojoRepository.Failure.TOR_UNAVAILABLE,
@@ -366,6 +491,7 @@ class CommunityDojoListBottomSheet() : GenericBottomSheet() {
         if (fetchInFlight) return
         if (refusedWithoutCode()) return
         fetchInFlight = true
+        torStillStarting = false
         val forSource = source
         val gen = generation
         val store = cacheStore()
@@ -585,6 +711,7 @@ class CommunityDojoListBottomSheet() : GenericBottomSheet() {
      * banner (it is still pairable); otherwise the spinner and status line.
      */
     private fun showLoading(message: String, waitingForTor: Boolean = false) {
+        hideTorOff()
         changeAddressButton.visibility = View.GONE
         retryButton.visibility = View.GONE
         val saved = cached
@@ -611,6 +738,7 @@ class CommunityDojoListBottomSheet() : GenericBottomSheet() {
     }
 
     private fun showMessage(message: String, canRetry: Boolean, canChangeAddress: Boolean = false) {
+        hideTorOff()
         stopElapsedTicker()
         banner.visibility = View.GONE
         progressBar.visibility = View.GONE
@@ -623,6 +751,7 @@ class CommunityDojoListBottomSheet() : GenericBottomSheet() {
 
     /** [bannerMessage] null: a fresh list, no banner. Otherwise the saved-list banner with Retry. */
     private fun showList(nodes: List<CheckedDojo>, bannerMessage: String?) {
+        hideTorOff()
         stopElapsedTicker()
         progressBar.visibility = View.GONE
         statusText.visibility = View.GONE

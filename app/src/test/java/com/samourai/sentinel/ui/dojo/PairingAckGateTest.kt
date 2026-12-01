@@ -4,6 +4,7 @@ import com.samourai.sentinel.core.DerivedNetwork
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -195,11 +196,23 @@ class PairingAckGateTest {
             PairingDetailRows(
                 jurisdiction = "Singapore",
                 url = "http://community.example",
-                version = "1.19.1",
                 explorer = "http://explorer.example",
             ),
             pairingDetailRows(communityPairing, communitySnapshot),
         )
+    }
+
+    @Test
+    fun `the pre-pair rows carry no Dojo version at all`() {
+        // Sentinel shows a Dojo version only after pairing, the one the Dojo
+        // itself reports. Neither the directory's version nor the signed
+        // pairing.version has a place in the pre-pair rows or snapshot.
+        val fields = PairingDetailRows::class.java.declaredFields.map { it.name.lowercase() }
+        assertTrue(fields.toString(), fields.none { it.contains("version") })
+        val snapshotFields = DojoDisplaySnapshot::class.java.declaredFields.map { it.name.lowercase() }
+        assertTrue(snapshotFields.toString(), snapshotFields.none { it.contains("version") })
+        // The payload still carries its own version, untouched.
+        assertEquals("1.19.1", communityPairing.pairing?.version)
     }
 
     @Test
@@ -211,7 +224,6 @@ class PairingAckGateTest {
             PairingDetailRows(
                 jurisdiction = null,
                 url = "http://manual.example",
-                version = null,
                 explorer = null,
             ),
             pairingDetailRows(manualPairing, null),
@@ -239,10 +251,9 @@ class PairingAckGateTest {
             explorer = null,
         )
         val rows = pairingDetailRows(bare, null)
-        // The URL row is the one guarantee (validate); version,
-        // explorer and jurisdiction are absent, not blank-rendered.
+        // The URL row is the one guarantee (validate); explorer and
+        // jurisdiction are absent, not blank-rendered.
         assertEquals("http://onlyurl.example", rows.url)
-        assertNull(rows.version)
         assertNull(rows.explorer)
         assertNull(rows.jurisdiction)
     }
@@ -301,7 +312,7 @@ class PairingAckGateTest {
         // FLAG_SECURE note); rows, header and identity carry none of
         // it. Pinned so a future field addition fails loudly.
         val rows = pairingDetailRows(communityPairing, communitySnapshot)
-        listOf(rows.jurisdiction, rows.url, rows.version, rows.explorer).forEach { value ->
+        listOf(rows.jurisdiction, rows.url, rows.explorer).forEach { value ->
             assertFalse(value?.contains("secret-api-key") == true)
         }
         val header = directoryHeader(communitySnapshot, communityPairing.pairing?.url)

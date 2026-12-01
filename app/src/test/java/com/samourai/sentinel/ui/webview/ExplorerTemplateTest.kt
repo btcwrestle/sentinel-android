@@ -72,29 +72,38 @@ class ExplorerTemplateTest {
         assertTrue(rejected("https://fa%C3%9F.de/tx/{txid}"))
         assertFalse(rejected("http://x.oni%6fn/tx/{txid}"))
     }
-    /**
-     * #570: a template with no `//` after the scheme. OkHttp parses
-     * `https:host` with that host, so the host checks must inspect
-     * the host, never the scheme text left of the `:`.
-     */
+
     @Test
-    fun `a scheme without slashes still has its host checked`(): Unit = run {
-        // ASCII hosts stay accepted, single or double slash.
-        assertTrue(!rejected("https:explorer.example/tx/{txid}"))
-        assertTrue(!rejected("https:/explorer.example/tx/{txid}"))
+    fun `a scheme without double slash still names its host - 570`() {
+        // https://github.com/tetragrammalol/sentinel-android-dojobay/issues/570
+        // `https:host` was treated as having no authority, so the
+        // host checks inspected the scheme: `https:fa\u00df.de`
+        // passed the non-ASCII refusal labeled `fass.de` (OkHttp
+        // IDNA) while Chromium opened `xn--fa-hia.de`. The authority
+        // is after the scheme wherever the slashes went.
 
-        // Non-ASCII hosts are refused in every slash shape, raw or
-        // percent-encoded, both cases.
+        // The non-ASCII host is refused in both raw forms.
         assertTrue(rejected("https:fa\u00df.de/tx/{txid}"))
-        assertTrue(rejected("https:/fa\u00df.de/tx/{txid}"))
         assertTrue(rejected("https:fa%C3%9F.de/tx/{txid}"))
-        assertTrue(rejected("HTTPS:fa\u00df.de/tx/{txid}"))
+        assertTrue(rejected("http:\uFF58.\uFF4F\uFF4E\uFF49\uFF4F\uFF4E/tx/{txid}"))
 
-        // Userinfo and a placeholder in the host refuse without the `//` too.
-        assertTrue(rejected("https:user@api.example/tx/{txid}"))
+        // An ASCII host still saves, in every slash shape, and the
+        // label names that host - the one Chromium resolves.
+        assertFalse(rejected("https:explorer.example/tx/{txid}"))
+        assertFalse(rejected("https:/explorer.example/tx/{txid}"))
+        assertFalse(rejected("https://explorer.example/tx/{txid}"))
+        assertEquals("explorer.example", ExplorerOpener.partyLabelOf("https:explorer.example/tx/{txid}"))
+
+        // The placeholder-in-host refusal still sees the host.
+        assertTrue(rejected("https:{txid}"))
         assertTrue(rejected("https:{txid}.example/tx/{txid}"))
-    }
 
+        // Extra edge cases on top of #605: an uppercase scheme, a
+        // single slash with a non-ASCII host, and userinfo without `//`.
+        assertTrue(rejected("HTTPS:fa\u00df.de/tx/{txid}"))
+        assertTrue(rejected("https:/fa\u00df.de/tx/{txid}"))
+        assertTrue(rejected("https:user@api.example/tx/{txid}"))
+    }
 
     @Test
     fun `a bare 0x host is a hex ipv4 form`() {

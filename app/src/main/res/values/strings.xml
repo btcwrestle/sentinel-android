@@ -59,6 +59,7 @@
     <string name="pin_error">Pin code error</string>
     <!-- #415: wrong-PIN advisory swapped into the prompt slot. -->
     <string name="pin_incorrect" translatable="false">Incorrect PIN</string>
+    <string name="pin_unavailable" translatable="false">PIN unavailable</string>
     <!-- #420: a current-format restore carries no PIN. The offer is a dialog. -->
     <string name="restore_pin_offer_title" translatable="false">No PIN on this device</string>
     <string name="restore_pin_offer_message" translatable="false">This backup has no PIN on this device. Set a PIN now?</string>
@@ -110,6 +111,7 @@
     <string name="deposit">Deposit</string>
 
     <string name="xpub_label">Label</string>
+    <string name="pubkey_fingerprint_missing_hint" translatable="false">Not included in this xpub, enter it from your signer</string>
     <string name="new_account">New account</string>
 
     <string name="total_title">Total</string>
@@ -227,6 +229,10 @@
     <string name="community_dojo_empty" translatable="false">No active %1$s Dojos were found on DojoBay.org right now.</string>
     <string name="community_dojo_error" translatable="false">Could not reach Dojo Bay: %1$s</string>
     <string name="community_dojo_retry" translatable="false">Retry</string>
+    <string name="community_dojo_turn_on_tor" translatable="false">Turn on Tor</string>
+    <string name="community_dojo_tor_off_title" translatable="false">Tor is not connected</string>
+    <string name="community_dojo_tor_off_body" translatable="false">Dojo Bay\'s directory is only reachable over Tor. Turn on Tor Routing to load the list.</string>
+    <string name="dojo_connect_tor_off_body" translatable="false">Dojo is only reachable over Tor. Turn on Tor Routing to connect.</string>
     <string name="community_dojo_status_dot_description" translatable="false">Dojo online status</string>
     <!-- Dojo Bay unreachable: the last list fetched is kept and shown with
          its date, and the directory address can be changed. -->
@@ -234,6 +240,8 @@
     <string name="community_dojo_cached_unreachable" translatable="false">Dojo Bay unreachable · showing list from %1$s</string>
     <string name="community_dojo_waiting_tor" translatable="false">Waiting for Tor…</string>
     <string name="community_dojo_cached_waiting_tor" translatable="false">Showing saved list from %1$s · waiting for Tor…</string>
+    <string name="community_dojo_tor_still_starting" translatable="false">Tor is still starting (%1$d%%)… The first start after installing can take a few minutes. The list loads by itself when Tor is ready.</string>
+    <string name="community_dojo_cached_tor_starting" translatable="false">Showing saved list from %1$s · Tor is still starting (%2$d%%)…</string>
     <!-- Dojo Bay answered with no Dojos at all: the saved list is kept. -->
     <string name="community_dojo_cached_listed_none" translatable="false">Dojo Bay currently lists no Dojos · showing list from %1$s</string>
     <string name="community_dojo_listed_none" translatable="false">Dojo Bay currently lists no Dojos, and there is no saved list. You can still pair with Connect to your Dojo by scanning or pasting a Dojo\'s pairing details, or change the Dojo Bay address.</string>
@@ -266,17 +274,18 @@
     <string name="dojobay_address_invalid_port" translatable="false">The port must be between 1 and 65535.</string>
     <string name="dojobay_address_invalid_extras" translatable="false">Remove the user name, query, or fragment from the address</string>
     <string name="network_directory_row_title" translatable="false">Dojo Bay directory</string>
+    <string name="network_directory_logo_description" translatable="false">Dojo Bay</string>
     <string name="network_directory_default" translatable="false">Default · %1$s</string>
     <string name="network_directory_custom" translatable="false">Custom · %1$s</string>
     <string name="community_dojo_signed_by" translatable="false">Signed by %1$s</string>
-    <string name="signer_unverified_chip" translatable="false">Unverified</string>
-    <string name="dojo_pairing_directory_not_signed" translatable="false">Name and location are set by the directory and are not signed.</string>
+    <string name="dojo_pairing_default_directory_name" translatable="false">DojoBay.org</string>
+    <string name="dojo_pairing_signature_scope" translatable="false">The signature covers this Dojo\'s URL and connection details. Name and location come from the %1$s listing.</string>
+    <string name="dojo_pairing_signature_scope_with_explorer" translatable="false">The signature covers this Dojo\'s URL, connection details and block explorer. Name and location come from the %1$s listing.</string>
     <string name="dojo_pairing_row_signed_by" translatable="false">Signed by</string>
     <string name="dojo_pairing_signer_collision" translatable="false">Another listing uses this name with a different signer. Check the full code.</string>
     <string name="community_dojo_signer_collision" translatable="false">Another listing uses this name with a different signer</string>
-    <string name="community_dojo_signed_by_expanded" translatable="false">Signed by</string>
-    <string name="community_dojo_signer_expand_description" translatable="false">Show the full signer code</string>
     <string name="paynym_view_link" translatable="false">View on PayNym</string>
+    <string name="paynym_view_looking_up" translatable="false">Looking up PayNym…</string>
     <string name="paynym_from_caption" translatable="false">from paynym.rs</string>
     <string name="paynym_avatar_description" translatable="false">PayNym avatar</string>
     <string name="paynym_avatar_failed_description" translatable="false">PayNym avatar unavailable</string>
@@ -447,10 +456,10 @@
     <string name="street_mode">Street mode</string>
     <string name="whirlpool_auto_labels_title" translatable="false">Whirlpool auto-labels</string>
     <string name="whirlpool_auto_labels_experimental" translatable="false">experimental</string>
-    <string name="whirlpool_auto_labels_summary_on" translatable="false">Tx0, Premix, Mix and Bad Bank transactions are labeled automatically</string>
-    <string name="whirlpool_auto_labels_summary_off" translatable="false">Whirlpool transactions are not labeled automatically</string>
+    <string name="whirlpool_auto_labels_summary_on" translatable="false">Tx0, Premix and Mix transactions are labeled automatically. Bad Bank coin labels are always applied.</string>
+    <string name="whirlpool_auto_labels_summary_off" translatable="false">Turning this off hides stored automatic Tx0, Premix and Mix transaction labels until it is turned back on. Bad Bank coin labels are always applied.</string>
     <string name="whirlpool_auto_labels_dialog_title" translatable="false">Whirlpool auto-labels (experimental)</string>
-    <string name="whirlpool_auto_labels_dialog_message" translatable="false">Turning this on reads the full transaction history once. On a large wallet that can take a while. Labels you set or edit yourself are never overwritten. For existing history to be labeled correctly, pull to refresh on the collections list. Some older Whirlpool transactions may remain unlabeled.</string>
+    <string name="whirlpool_auto_labels_dialog_message" translatable="false">Turning this on reads the full transaction history once. On a large wallet that can take a while. This labels Tx0, Premix and Mix transactions. Turning it off hides stored automatic transaction labels until it is turned back on. Bad Bank coin labels are always applied. Labels you set or edit yourself are never overwritten. For existing history to be labeled correctly, pull to refresh on the collections list. Some older Whirlpool transactions may remain unlabeled.</string>
     <string name="choose_collection">Choose collection</string>
     <string name="choose_pubkey">Choose Pubkey</string>
 
@@ -484,6 +493,7 @@
     <string name="utxo_label_empty_hint" translatable="false">Tap to add label</string>
     <string name="utxo_label_dialog_title" translatable="false">UTXO label</string>
     <string name="utxo_label_input_hint" translatable="false">Label (leave empty to remove)</string>
+    <string name="utxo_label_badbank_hint" translatable="false">Shown as \'&lt;label&gt; (Bad Bank)\'</string>
     <string name="tor_disable_dojo_blocked">You won\'t be able to disable Tor if Dojo is enabled</string>
     <string name="camera_permission_denied">Camera Permission Denied</string>
     <string name="no_dojo_connected">No Dojo connected</string>
@@ -542,7 +552,6 @@
     -->
     <string name="dojo_pairing_row_jurisdiction" translatable="false">Jurisdiction</string>
     <string name="dojo_pairing_row_url" translatable="false">Dojo URL</string>
-    <string name="dojo_pairing_row_version" translatable="false">Dojo version</string>
     <string name="dojo_pairing_row_explorer" translatable="false">Explorer</string>
     <string name="dojo_pairing_success_title" translatable="false">Dojo paired</string>
     <string name="dojo_pairing_success_message" translatable="false">Sentinel is now paired with</string>
@@ -568,6 +577,12 @@
     <string name="send_error_cannot_compose" translatable="false">Cannot build a transaction from these inputs</string>
     <!-- Prev-tx verification fails closed. The sentence does not name the input. -->
     <string name="send_error_prev_tx_unverified" translatable="false">Unable to verify the previous transaction</string>
+    <!-- #612: the Dojo did not answer the prev-tx fetch. Shown above COMPOSE with Retry. -->
+    <string name="send_error_no_dojo" translatable="false">No Dojo paired. Pair a Dojo in Settings</string>
+    <string name="send_error_dojo_unreachable" translatable="false">Could not reach Dojo</string>
+    <string name="send_retry" translatable="false">Retry</string>
+    <!-- #612: shown above COMPOSE UNSIGNED TRANSACTION while compose checks each input's previous transaction with the Dojo. -->
+    <string name="send_composing" translatable="false">Verifying unspents with Dojo…</string>
     <!-- #282: one-time pairing password / backup password entry -->
     <string name="pairing_password_title" translatable="false">Enter one time pairing password</string>
     <string name="pairing_password_hint" translatable="false">Pairing password</string>
@@ -598,6 +613,14 @@
     <string name="send_error_selection_insufficient" translatable="false">Selected coins do not cover the amount plus fee</string>
     <string name="send_error_selection_blocked" translatable="false">A selected coin is now marked do-not-spend. Review your coin selection</string>
     <string name="send_error_selection_missing" translatable="false">A selected coin is no longer unspent. Review your coin selection</string>
+    <!-- #566: the reviewed PSBT could not be exported, or is no longer the one on screen. -->
+    <string name="send_psbt_rebuilding" translatable="false">The transaction is still updating. Try again.</string>
+    <string name="send_psbt_unusable" translatable="false">This transaction could not be built. Try again.</string>
+    <string name="send_review_inputs_changed" translatable="false">A coin in this transaction was spent or frozen. Review it again.</string>
+    <string name="send_export_again" translatable="false">This transaction is no longer here. Export it again.</string>
+    <string name="send_export_failed" translatable="false">Could not save the file.</string>
+    <string name="send_share_failed" translatable="false">Could not share the file.</string>
+    <string name="send_export_incomplete" translatable="false">The file may be incomplete. Remove it.</string>
     <string name="coin_picker_title" translatable="false">Coin control</string>
     <string name="coin_picker_inputs_label" translatable="false">Inputs</string>
     <string name="coin_picker_mode_auto" translatable="false">Automatic</string>
@@ -640,6 +663,7 @@
     <string name="explorer_status_unconfirmed" translatable="false">Could not confirm</string>
     <string name="explorer_status_tap_to_retry" translatable="false">Tap to retry</string>
     <string name="explorer_row_retry_description" translatable="false">Block Explorer, %1$s. Tap to retry</string>
+    <string name="network_row_retry_description" translatable="false">%1$s, %2$s. Tap to retry</string>
     <string name="explorer_status_tor_starting" translatable="false">Tor starting</string>
     <string name="explorer_status_bound" translatable="false">Bound to %1$s</string>
     <string name="explorer_status_third_party" translatable="false">Using %1$s</string>
