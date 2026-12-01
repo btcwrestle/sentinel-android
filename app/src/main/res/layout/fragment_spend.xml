@@ -17,9 +17,15 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content">
 
-            <!-- #712: 16dp end padding, not a content inset: Toolbar.onLayout
-                         seats the menu by its own LayoutParams margins
-                         (layoutChildRight), so the inset attrs never move it. -->
+            <!-- #712: 16dp end padding, named twice on purpose. Content
+                         insets never seat the action menu (Toolbar.onLayout
+                         seats it by its own LayoutParams, layoutChildRight).
+                         And View's constructor applies start/end padding
+                         before left/right, so the toolbar style chain's own
+                         abc_action_bar_default_padding_end_material (0dp in
+                         appcompat 1.4.2) runs last and clobbers a lone XML
+                         paddingEnd - name paddingEnd (RTL-correct) and
+                         paddingRight (the one that wins). -->
             <com.google.android.material.appbar.MaterialToolbar
                 android:id="@+id/sendAppBar"
                 android:elevation="0dp"
@@ -28,6 +34,7 @@
                 app:title="Send"
                 app:menu="@menu/send_menu"
                 android:paddingEnd="16dp"
+                android:paddingRight="16dp"
                 app:navigationIcon="@drawable/ic_baseline_arrow_back_24"
                 app:collapseIcon="@drawable/ic_close_black_24dp"
                 app:layout_scrollFlags="snap"
