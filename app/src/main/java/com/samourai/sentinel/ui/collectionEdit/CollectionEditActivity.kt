@@ -13,6 +13,7 @@ import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.viewModels
+import androidx.core.view.isVisible
 import androidx.core.widget.NestedScrollView
 import androidx.lifecycle.Observer
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -529,14 +530,16 @@ class CollectionEditActivity : SentinelActivity() {
     /**
      * #618: the duplicate-key refusal used to dock at the window bottom,
      * underneath the ADD NEW button, so the message was easy to miss.
-     * One helper for both refusal paths, always anchored to that button
-     * so the bar rides above it.
+     * One helper for both refusal paths, anchored to that button when
+     * it is visible so the bar rides above it. A GONE or otherwise
+     * hidden button is not used as an anchor: Material still finds a
+     * GONE view and then places the bar off-screen.
      */
     fun showDuplicateKeySnackBar() {
         this@CollectionEditActivity.showFloatingSnackBar(
             binding.collectionDetailsRootLayout,
             text = "Public key already exists in this collection",
-            anchorView = R.id.addNewPubFab,
+            anchorView = R.id.addNewPubFab.takeIf { binding.addNewPubFab.isVisible },
             duration = Snackbar.LENGTH_LONG
         )
     }

@@ -17,10 +17,12 @@ import com.samourai.sentinel.data.PubKeyModel
 import com.samourai.sentinel.data.db.SentinelCollectionStore
 import com.samourai.sentinel.data.repository.CollectionRepository
 import com.samourai.sentinel.ui.dojo.DojoUtility
+import com.samourai.sentinel.ui.fragments.AddNewPubKeyBottomSheet
 import com.samourai.sentinel.ui.utils.PrefsUtil
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -119,14 +121,26 @@ class CollectionEditDuplicateKeySnackBarTest {
     }
 
     @Test
-    fun `the sheet-path refusal shares the same anchored helper`() {
+    fun `the sheet-path refusal shows a snackbar anchored above the add new button`() {
         val id = storedCollection()
         val activity = launch(id)
-        val viewModel = ViewModelProvider(activity)[CollectionEditViewModel::class.java]
 
-        // The sheet listener runs on the activity after the sheet
-        // dismisses; drive the shared helper the way that branch does.
-        activity.showDuplicateKeySnackBar()
+        // Drive the real add-sheet listener installed by showPubKeyBottomSheet,
+        // not the helper itself (#567 rule 1). The sheet calls that listener
+        // with the candidate key before it dismisses.
+        CollectionEditActivity::class.java.getDeclaredMethod("showPubKeyBottomSheet")
+            .apply { isAccessible = true }
+            .invoke(activity)
+        ShadowLooper.idleMainLooper()
+        val sheet = activity.supportFragmentManager.fragments
+            .filterIsInstance<AddNewPubKeyBottomSheet>()
+            .first()
+        @Suppress("UNCHECKED_CAST")
+        val listener = AddNewPubKeyBottomSheet::class.java
+            .getDeclaredField("newPubKeyListener")
+            .apply { isAccessible = true }
+            .get(sheet) as (PubKeyModel?) -> Unit
+        listener(PubKeyModel(pubKey = "zpub-1", label = "Dup", type = AddressTypes.BIP84))
         ShadowLooper.idleMainLooper()
 
         val bar = visibleFloatingSnackBar(activity)
@@ -137,10 +151,37 @@ class CollectionEditDuplicateKeySnackBarTest {
             bar.view.findViewById<TextView>(R.id.mainText)?.text?.toString()
         )
         // Refusing a duplicate never touches the key list.
+        val keys = ViewModelProvider(activity)[CollectionEditViewModel::class.java]
+            .getPubKeys().value!!.map { it.pubKey }
+        assertEquals(listOf("zpub-1", "zpub-2"), keys)
+    }
+
+    @Test
+    fun `a gone add new button is not used as the snackbar anchor`() {
+        val id = storedCollection(importFromWallet = true)
+        val key = PubKeyModel(pubKey = "zpub-1", label = "Dup", type = AddressTypes.BIP84)
+        val token = PubKeyRequests.put(key)
+        val intent = Intent()
+            .putExtra("collection", id)
+            .putExtra(CollectionEditActivity.EXTRA_PUBKEY_TOKEN, token)
+        val activity = Robolectric.buildActivity(CollectionEditActivity::class.java, intent).setup().get()
+        ShadowLooper.idleMainLooper()
+
+        // Import-from-wallet collections hide ADD NEW before the Intent
+        // duplicate refusal. Anchoring to that GONE button would push
+        // the bar off-screen, so the helper leaves it unanchored.
+        assertEquals(View.GONE, activity.findViewById<View>(R.id.addNewPubFab).visibility)
+        val bar = visibleFloatingSnackBar(activity)
+        assertNotNull(bar)
+        assertEquals(null, bar!!.anchorView)
         assertEquals(
-            listOf("zpub-1", "zpub-2"),
-            viewModel.getPubKeys().value!!.map { it.pubKey }
+            "Public key already exists in this collection",
+            bar.view.findViewById<TextView>(R.id.mainText)?.text?.toString()
         )
+        assertTrue("unanchored bar must stay on screen", bar.isShown && bar.view.isShown && bar.view.height > 0)
+        val keys = ViewModelProvider(activity)[CollectionEditViewModel::class.java]
+            .getPubKeys().value!!.map { it.pubKey }
+        assertEquals(listOf("zpub-1", "zpub-2"), keys)
     }
 
     private fun launch(id: String): CollectionEditActivity {
@@ -150,13 +191,14 @@ class CollectionEditDuplicateKeySnackBarTest {
         return activity
     }
 
-    private fun storedCollection(): String {
+    private fun storedCollection(importFromWallet: Boolean = false): String {
         val collection = PubKeyCollection(
             collectionLabel = "Cold storage",
             pubs = arrayListOf(
                 PubKeyModel(pubKey = "zpub-1", label = "Savings", type = AddressTypes.BIP84),
                 PubKeyModel(pubKey = "zpub-2", label = "Travel", type = AddressTypes.BIP84)
-            )
+            ),
+            isImportFromWallet = importFromWallet
         )
         repository.addNew(collection)
         return collection.id
