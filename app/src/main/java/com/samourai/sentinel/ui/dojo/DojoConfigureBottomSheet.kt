@@ -51,6 +51,8 @@ import com.samourai.sentinel.ui.utils.permissionResultOf
 import com.samourai.sentinel.ui.utils.shouldAdmitScan
 import com.samourai.sentinel.ui.views.GenericBottomSheet
 import com.samourai.sentinel.ui.views.applyScannerScreenshotPolicy
+import com.samourai.sentinel.ui.views.hideUntrustedOverlays
+import com.samourai.sentinel.ui.views.refuseObscuredTouches
 import com.samourai.sentinel.util.ImportLimits
 import com.samourai.sentinel.util.OkHttpLogRedaction
 import com.samourai.sentinel.util.apiScope
@@ -1156,7 +1158,16 @@ class DojoConfigureBottomSheet : GenericBottomSheet() {
         dialog.setCanceledOnTouchOutside(false)
         // A setMessage message is read with the dialog; this one sits in the
         // custom view, so screen readers are told it when the dialog opens.
-        dialog.setOnShowListener { messageView.announceForAccessibility(message) }
+        // #565: hide overlays on the dialog window before and on show,
+        // and refuse fully / partially obscured taps on Pair and Don't
+        // pair so pre-31 still has a view-level filter.
+        dialog.window?.hideUntrustedOverlays()
+        dialog.setOnShowListener {
+            messageView.announceForAccessibility(message)
+            dialog.window?.hideUntrustedOverlays()
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.refuseObscuredTouches()
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.refuseObscuredTouches()
+        }
         pairingConfirmDialog?.dismiss()
         pairingConfirmDialog = dialog
         dialog.show()

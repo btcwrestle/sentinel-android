@@ -20,7 +20,7 @@ qa/
     run.sh                  one Maestro session -> runs/<timestamp>-<label>/ (scrubbed, chmod 700)
     run_batches.sh          the whole suite (or a list) in batches of 6, one session per batch
     config.yaml             generated: flow order
-    flows/<ID>.yaml         generated: 90 flows, one per plan ID (+ 00-SETUP, ZZ-RESTORE, COL-12b, PIN-18, PIN-MATRIX)
+    flows/<ID>.yaml         generated: 92 flows, one per plan ID (+ 00-SETUP, ZZ-RESTORE, COL-12b, COL-23-restore, PIN-18, PIN-MATRIX)
     rc3/                    optional flows not in the default order (TOR-S4, PAYNYM-01, SENDMAX-*, PIN-GATE-*, and handwritten follow-ups)
     subflows/               unlock, home, lock, navigation, test-collection helpers, restore_baseline
     gen/                    flows_a..d.py, flows_sendmax.py, source_flags.py + build.py (writes flows/ and config.yaml)

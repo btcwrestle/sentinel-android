@@ -574,7 +574,7 @@ open class ApiService {
         }
     }
 
-    suspend fun fetchAddressForSweep(address: String): MutableList<UnspentOutput> {
+    open suspend fun fetchAddressForSweep(address: String): MutableList<UnspentOutput> {
         val response = getWallet(address)
         val items: WalletResponse = fromJSON<WalletResponse>(response.body!!.string())!!
         return Arrays.asList(*items.unspent_outputs)

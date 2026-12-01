@@ -141,17 +141,18 @@ Env vars the flows see: `APP_ID`, `HELPER`, `MAESTRO_SENTINEL_PIN`, and everythi
 
 ## Coverage
 
-113 plan cases are marked M. **86 have a flow** in the default order (PIN-18 and
-PIN-MATRIX are extras beyond the original 85 plan-ID flows); 27 are not automated (below). Extras:
+114 plan cases are marked M. **86 have a flow** in the default order (the plan-ID flows,
+not counting the extras below); 28 are not automated (below). Extras:
 `00-SETUP`, `ZZ-RESTORE` (setup/teardown), `COL-12b` (whitespace variant of COL-12),
-`PIN-18` (changes the PIN; run it alone), and `PIN-MATRIX`. Total 90 flows in `config.yaml`.
+`COL-23-restore` (drags My Wallet back to the top after COL-23),
+`PIN-18` (changes the PIN; run it alone), and `PIN-MATRIX`. Total 92 flows in `config.yaml`.
 Tags: `smoke` (25 flows), `p0/p1/p2`, area tags, `known` (expected to fail because of a known
 issue), `known-fixed` (regression checks for fixed issues), `slow`.
 
 Covered: PIN-03/04/05/06/09/10/11/16/17/18 · SYNC-01/03/04/06/09/10/11/13/14/15/17/18 ·
 TOR-01/03 · TOOL-01/04 · BC-05/06/09 · RCV-01/04/05/06/07/08/09/10 · PAIR-07/08 ·
 UTXO-01/02/03/04/05/07 · SEND-01/02/04/05/06/07/08/09/10/11/13/16/17/18 · PSBT-02/03 ·
-ROB-07/11 · SET-01/05/06/12/15 · COL-01..09/11/12/14..19/24.
+ROB-07/11 · SET-01/05/06/12/15 · COL-01..09/11/12/14..19/23/24.
 
 Expected failures tagged `known` in this tree: UTXO-05, COL-12b (N9), UTXO-07 and SYNC-04
 (`utxo_menu.xml` is never inflated). `BC-09` and `PIN-17` now expect pass. See `../README.md`

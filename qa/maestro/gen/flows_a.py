@@ -420,7 +420,8 @@ flow('TOR-01', ['p0','network','tor'], 'Network screen: Tor Enabled and Dojo Con
     visible: { id: "network_tor_status", text: "Enabled" }
     timeout: 240000
 # PR #543 (261d0b34): a reachable Dojo shows "Connected", not "Enabled".
-# It may briefly show "Paired, checking…" / "Paired, not checked yet".
+# Master #707/#714: before the first result it shows a quiet "Not checked yet"; once Connected
+# it stays green through a 60 s re-check grace (no "Paired, checking…" cue any more).
 - extendedWaitUntil:
     visible: { id: "network_dojo_status", text: "Connected" }
     timeout: 120000
