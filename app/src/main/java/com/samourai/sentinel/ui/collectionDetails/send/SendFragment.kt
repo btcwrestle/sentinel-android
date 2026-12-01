@@ -17,7 +17,6 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.View.GONE
 import android.view.View.VISIBLE
-import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -1552,7 +1551,7 @@ class SendFragment : Fragment() {
         footer.text = ""
         links.setSlots(emptyList(), emptyList(), 0L)
         if (diagram == null) {
-            sheet.txDiagramBody.minimumHeight = 0
+            TxDiagramColumnLayout.reset(sheet.txDiagramBody)
             sheet.txDiagramCard.visibility = View.GONE
             sheet.txDiagramCard.contentDescription = null
             return
@@ -1727,18 +1726,20 @@ class SendFragment : Fragment() {
     }
 
     /**
-     * #701: share one height across the two side columns and the
-     * links canvas, then give every real row an equal vertical band
-     * (layout_height 0dp, weight 1, gravity center_vertical) so its
-     * center is at (k + 0.5) / m of that height.
+     * #701: share one exact, compact height across the two side
+     * columns and the links canvas, then give every real row an equal
+     * vertical band (layout_height 0dp, weight 1, gravity
+     * center_vertical) so its center is at (k + 0.5) / m of that
+     * height. The body is sized to the taller side's natural
+     * wrap_content height, never to the ScrollView viewport - a
+     * minimumHeight plus match_parent columns grew the card until
+     * the PSBT QR was pushed off the first screen.
      *
-     * The host is wrap_content. Once the column width is known, the
-     * body minHeight is [diagramBodyHeight] - count times the tallest
-     * measured row on that side - so a tap-to-reveal address on the
-     * shorter side grows the card instead of clipping. Before the
-     * first layout (width still 0) the taller-by-count side stays
-     * wrap_content and the shorter side stretches to it, then this
-     * runs again on post.
+     * A tap-to-reveal address remasures natural row heights and, if
+     * it needs more than its band, raises that exact height so the
+     * line is not clipped. Before the first layout (width still 0)
+     * the taller-by-count side stays wrap_content and the shorter
+     * side stretches to it, then this runs again on post.
      */
     private var diagramColumnLayoutPosted = false
 
@@ -1747,7 +1748,7 @@ class SendFragment : Fragment() {
         val sheet = fragmentSpendBinding.fragmentBroadcastTx
         val body = sheet.txDiagramBody
         if (sheet.txDiagramCard.visibility != View.VISIBLE) {
-            body.minimumHeight = 0
+            TxDiagramColumnLayout.reset(body)
             return
         }
         val inputs = sheet.txDiagramInputs
@@ -1772,15 +1773,7 @@ class SendFragment : Fragment() {
             }
             return
         }
-        body.minimumHeight = diagramBodyHeight(
-            desiredRowHeights(inputs, columnWidth),
-            desiredRowHeights(outputs, columnWidth),
-        )
-        stretchDiagramColumn(inputs)
-        stretchDiagramColumn(outputs)
-        (links.layoutParams as LinearLayout.LayoutParams).height =
-            LinearLayout.LayoutParams.MATCH_PARENT
-        body.requestLayout()
+        TxDiagramColumnLayout.apply(body, inputs, outputs, links, columnWidth)
     }
 
     /**
@@ -1795,16 +1788,16 @@ class SendFragment : Fragment() {
     ) {
         when {
             inputs.childCount > outputs.childCount -> {
-                wrapDiagramColumn(inputs)
-                stretchDiagramColumn(outputs)
+                TxDiagramColumnLayout.wrapColumn(inputs)
+                TxDiagramColumnLayout.stretchColumn(outputs)
             }
             outputs.childCount > inputs.childCount -> {
-                wrapDiagramColumn(outputs)
-                stretchDiagramColumn(inputs)
+                TxDiagramColumnLayout.wrapColumn(outputs)
+                TxDiagramColumnLayout.stretchColumn(inputs)
             }
             else -> {
-                wrapDiagramColumn(inputs)
-                wrapDiagramColumn(outputs)
+                TxDiagramColumnLayout.wrapColumn(inputs)
+                TxDiagramColumnLayout.wrapColumn(outputs)
             }
         }
     }
@@ -1818,42 +1811,6 @@ class SendFragment : Fragment() {
             else -> resources.getDimensionPixelSize(R.dimen.tx_diagram_links_width)
         }
         return ((bodyWidth - linksWidth) / 2).coerceAtLeast(0)
-    }
-
-    private fun desiredRowHeights(column: LinearLayout, columnWidth: Int): List<Int> {
-        val widthSpec = View.MeasureSpec.makeMeasureSpec(columnWidth, View.MeasureSpec.EXACTLY)
-        val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-        return (0 until column.childCount).map { index ->
-            val row = column.getChildAt(index)
-            row.measure(widthSpec, heightSpec)
-            row.measuredHeight
-        }
-    }
-
-    private fun stretchDiagramColumn(column: LinearLayout) {
-        (column.layoutParams as LinearLayout.LayoutParams).height =
-            LinearLayout.LayoutParams.MATCH_PARENT
-        for (index in 0 until column.childCount) {
-            val row = column.getChildAt(index)
-            row.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f,
-            )
-            (row as? LinearLayout)?.gravity = Gravity.CENTER_VERTICAL
-        }
-    }
-
-    private fun wrapDiagramColumn(column: LinearLayout) {
-        (column.layoutParams as LinearLayout.LayoutParams).height =
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        for (index in 0 until column.childCount) {
-            val row = column.getChildAt(index)
-            row.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            )
-        }
     }
 
     private fun rowDisplayName(ctx: Context, row: TxDiagramRow): String = when (row.kind) {

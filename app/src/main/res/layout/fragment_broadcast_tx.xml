@@ -139,12 +139,13 @@
                         android:textStyle="bold" />
 
                     <!-- The two columns and the links canvas share one
-                         height: wrap_content on this host, with
-                         baselineAligned false so a match_parent child
-                         can pick up the taller wrap_content sibling
-                         via LinearLayout's forceUniformHeight. The
-                         screen then gives each real row an equal
-                         vertical band, no placeholder rows. -->
+                         exact compact height, set in code to the taller
+                         side's natural wrap_content size - never the
+                         ScrollView viewport, so the PSBT QR stays in
+                         view. baselineAligned is false so match_parent
+                         children size to that height. Each real row
+                         sits in an equal vertical band, no placeholder
+                         rows. -->
                     <LinearLayout
                         android:id="@+id/txDiagramBody"
                         android:layout_width="match_parent"
