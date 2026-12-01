@@ -253,6 +253,7 @@
                     app:tint="@color/disabledRed" />
 
                 <LinearLayout
+                    android:id="@+id/network_tor_title_block"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
@@ -270,6 +271,12 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="Disabled" />
+
+                    <TextView
+                        android:id="@+id/network_tor_detail"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:visibility="gone" />
                 </LinearLayout>
 
 
@@ -360,6 +367,13 @@
                                 android:breakStrategy="simple"
                                 android:hyphenationFrequency="none"
                                 android:text="Disabled" />
+
+                            <TextView
+                                android:id="@+id/network_dojo_detail"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="4dp"
+                                android:visibility="gone" />
                         </LinearLayout>
 
                         <!-- Only visible while a Dojo is actually paired. -->

@@ -55,12 +55,12 @@ import com.samourai.sentinel.ui.adapters.CollectionsAdapter
 import com.samourai.sentinel.ui.adapters.PubkeysAdapter
 import com.samourai.sentinel.ui.fragments.AddNewPubKeyBottomSheet
 import com.samourai.sentinel.ui.utils.AndroidUtil
+import com.samourai.sentinel.ui.utils.PrefsUtil
 import com.samourai.sentinel.ui.utils.RecyclerViewItemDividerDecorator
 import com.samourai.sentinel.ui.utils.shouldAdmitScan
 import com.samourai.sentinel.ui.views.GenericBottomSheet
 import com.samourai.sentinel.ui.views.SuccessfulBottomSheet
 import com.samourai.sentinel.util.ImportLimits
-import com.samourai.sentinel.util.MonetaryUtil
 import com.samourai.sentinel.util.apiScope
 import com.samourai.wallet.SamouraiWalletConst
 import com.samourai.wallet.api.backend.beans.UnspentOutput
@@ -669,6 +669,7 @@ class PreviewBottomSheet : GenericBottomSheet() {
     )
     private var netWorkJobs: ArrayList<Job?> = arrayListOf()
     val feeRepository: FeeRepository by KoinJavaComponent.inject(FeeRepository::class.java)
+    private val prefsUtil: PrefsUtil by KoinJavaComponent.inject(PrefsUtil::class.java)
     val apiService: ApiService by KoinJavaComponent.inject(ApiService::class.java)
 
 
@@ -965,7 +966,7 @@ class PreviewBottomSheet : GenericBottomSheet() {
         binding.receiveAddress.text = getAddress(pub)
         binding.collectionAndPubkey.text = "${collection.collectionLabel}, ${pub.label}"
         binding.fromAddress.text = utxos[0].addr
-        binding.amount.text = "${MonetaryUtil.getInstance().getBTCDecimalFormat(UnspentOutput.sumValue(utxos))} BTC"
+        binding.amount.text = SweepPreviewAmounts.balanceText(UnspentOutput.sumValue(utxos), streetMode())
     }
 
     private fun setUpFee() {
@@ -1069,14 +1070,12 @@ class PreviewBottomSheet : GenericBottomSheet() {
             }
             setFeeLabels()
             selectedFee = (value * 1000).toLong()
-            binding.totalMinerFee.text =
-                "${computeFee(bipFormat, utxoList, selectedFee.div(1000.0).toLong())} sats"
+            showCost(computeFee(bipFormat, utxoList, selectedFee.div(1000.0).toLong()))
             feeRange = sliderVal
             view?.findViewById<ConstraintLayout>(R.id.sweepPreviewCircularProgress)?.visibility = View.GONE
         }
         binding.feeSelector.estBlockTime.text = "$nbBlocks blocks"
-        binding.totalMinerFee.text =
-            "${computeFee(bipFormat, utxoList, selectedFee.div(1000.0).toLong())} sats"
+        showCost(computeFee(bipFormat, utxoList, selectedFee.div(1000.0).toLong()))
         setUpCustomFee(multiplier)
     }
 
@@ -1096,7 +1095,7 @@ class PreviewBottomSheet : GenericBottomSheet() {
             onRate = { perKb ->
                 selectedFee = perKb.toLong()
                 val fee = computeFee(bipFormat, utxoList, selectedFee.div(1000.0).toLong())
-                binding.totalMinerFee.text = "$fee sats"
+                showCost(fee)
                 val left = UnspentOutput.sumValue(utxoList) - fee
                 if (left <= SamouraiWalletConst.bDust.toLong()) {
                     binding.feeSelector.customFeeLayout.error =
@@ -1113,8 +1112,7 @@ class PreviewBottomSheet : GenericBottomSheet() {
             onBackToSlider = {
                 setFeeLabels()
                 selectedFee = (sliderRate() * 1000).toLong()
-                binding.totalMinerFee.text =
-                    "${computeFee(bipFormat, utxoList, selectedFee.div(1000.0).toLong())} sats"
+                showCost(computeFee(bipFormat, utxoList, selectedFee.div(1000.0).toLong()))
                 setSweepEnabled(true)
             },
         ).also {
@@ -1122,6 +1120,13 @@ class PreviewBottomSheet : GenericBottomSheet() {
             it.showFreshness(feeRepository.freshness())
         }
     }
+
+    /** #643: every cost readout goes through here, so street mode masks it on each rewrite. */
+    private fun showCost(feeSats: Long) {
+        binding.totalMinerFee.text = SweepPreviewAmounts.costText(feeSats, streetMode())
+    }
+
+    private fun streetMode(): Boolean = prefsUtil.streetMode == true
 
     private fun setSweepEnabled(enabled: Boolean) {
         binding.sweepBtn.isEnabled = enabled
