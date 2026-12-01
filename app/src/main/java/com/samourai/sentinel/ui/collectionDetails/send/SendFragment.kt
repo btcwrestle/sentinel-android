@@ -79,6 +79,7 @@ import org.koin.java.KoinJavaComponent.inject
 import timber.log.Timber
 import java.math.BigDecimal
 import java.math.BigInteger
+import java.security.MessageDigest
 import java.text.DecimalFormat
 import java.util.*
 
@@ -1851,6 +1852,36 @@ class SendFragment : Fragment() {
         _fragmentSpendBinding?.fragmentBroadcastTx?.psbtQRCode?.clear()
     }
 
+    /**
+     * #711: paint the fingerprint line under the review QR - the
+     * bytes this QR encodes are the bytes the review exports. Not
+     * masked in street mode: a truncated SHA-256 reveals no amount,
+     * address or txid and cannot be matched to the chain, so the
+     * line stays honest in every mode.
+     */
+    private fun showPsbtFingerprint(binding: FragmentSpendBinding, bytes: ByteArray?) {
+        val line = binding.fragmentBroadcastTx.psbtFingerprintLine
+        if (bytes == null) {
+            clearPsbtFingerprintLine()
+            return
+        }
+        val text = psbtFingerprint(bytes) ?: ""
+        line.text = text
+        // TalkBack says what the line is, then the value - the bare
+        // text would read as six stray hex characters.
+        line.contentDescription = "PSBT fingerprint $text"
+        line.visibility = View.VISIBLE
+    }
+
+    /** #711: drop the fingerprint line - no review, or none to show. */
+    private fun clearPsbtFingerprintLine() {
+        _fragmentSpendBinding?.fragmentBroadcastTx?.psbtFingerprintLine?.apply {
+            text = ""
+            contentDescription = null
+            visibility = View.GONE
+        }
+    }
+
     /** #706: the bytes the QR encodes are the bytes the review exports. */
     private fun isReviewedPsbt(bytes: ByteArray?): Boolean =
         bytes != null && viewModel.getPsbtBytes()?.contentEquals(bytes) == true
@@ -1881,6 +1912,9 @@ class SendFragment : Fragment() {
         // publishes an empty string: nothing to draw, and decoding it is
         // not a PSBT.
         cancelQr()
+        // #711: no review, no fingerprint - the empty emission
+        // that closes or cancels a review lands here too.
+        clearPsbtFingerprintLine()
         if (uri.isEmpty()) return
         qrJob = viewModel.viewModelScope.launch(Dispatchers.Default) {
             // #706: the decode runs here; the frame encode is off the
@@ -1906,6 +1940,9 @@ class SendFragment : Fragment() {
                 // A review that moved on while this build ran is not ours
                 // to draw.
                 if (!isReviewedPsbt(bytes)) return@withContext
+                // #711: the fingerprint of the bytes this QR encodes
+                // - the same verified snapshot the review exports.
+                showPsbtFingerprint(binding, bytes)
                 if (ur == null) {
                     Timber.e("QR: the reviewed PSBT did not decode")
                     failReview()
@@ -1937,3 +1974,25 @@ class SendFragment : Fragment() {
         private const val FEE_SLIDER_MULTIPLIER = 10000
     }
 }
+
+/**
+ * #711: the short fingerprint of the reviewed PSBT bytes - SHA-256,
+ * first 6 bytes as 12 lowercase hex chars in two space-separated
+ * groups (`a3f19c 02b8e1`). It changes whenever the reviewed PSBT
+ * changes; null when there is nothing to fingerprint.
+ */
+internal fun psbtFingerprint(bytes: ByteArray?): String? {
+    if (bytes == null || bytes.isEmpty()) return null
+    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+    return buildString {
+        for (i in 0 until PSBT_FINGERPRINT_BYTES) {
+            if (i == PSBT_FINGERPRINT_BYTES / 2) append(' ')
+            // and 0xFF: a Byte formats as a signed int otherwise,
+            // so a high bit prints eight hex chars, not two.
+            append(String.format(Locale.US, "%02x", digest[i].toInt() and 0xFF))
+        }
+    }
+}
+
+/** #711: SHA-256 bytes shown - two groups of three. */
+private const val PSBT_FINGERPRINT_BYTES = 6

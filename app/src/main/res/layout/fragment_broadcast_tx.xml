@@ -231,6 +231,26 @@
 
             </androidx.cardview.widget.CardView>
 
+            <!-- #711: the fingerprint of the reviewed PSBT bytes - one
+                 monospaced line directly below the QR, where the hex
+                 blob used to sit (#671). Blank when there is no review.
+                 wrap_content, so a tall diagram only grows the
+                 scrollable area (QA #666 item 4) - the buttons below
+                 stay pinned. -->
+            <TextView
+                android:id="@+id/psbtFingerprintLine"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginStart="24dp"
+                android:layout_marginTop="4dp"
+                android:layout_marginEnd="24dp"
+                android:fontFamily="monospace"
+                android:textColor="@color/md_grey_500"
+                android:textSize="12sp"
+                android:visibility="gone"
+                tools:text="a3f19c 02b8e1" />
+
         </LinearLayout>
     </ScrollView>
 
