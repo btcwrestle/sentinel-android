@@ -37,4 +37,6 @@
     <item name="container_advance_options" type="id" />
     <!-- Latest floating snackbar, so a dialog can dismiss it (#460). -->
     <item name="floating_snackbar" type="id" />
+    <!-- #565: owners of Window.hideUntrustedOverlays on a shared Activity window. -->
+    <item name="hide_untrusted_overlay_owners" type="id" />
 </resources>

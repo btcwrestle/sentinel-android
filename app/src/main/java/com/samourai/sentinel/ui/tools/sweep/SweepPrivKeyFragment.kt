@@ -55,13 +55,14 @@ import com.samourai.sentinel.ui.adapters.CollectionsAdapter
 import com.samourai.sentinel.ui.adapters.PubkeysAdapter
 import com.samourai.sentinel.ui.fragments.AddNewPubKeyBottomSheet
 import com.samourai.sentinel.ui.utils.AndroidUtil
+import com.samourai.sentinel.ui.utils.PrefsUtil
 import com.samourai.sentinel.ui.utils.RecyclerViewItemDividerDecorator
 import com.samourai.sentinel.ui.utils.shouldAdmitScan
 import com.samourai.sentinel.ui.utils.ZebraStripedAddress
 import com.samourai.sentinel.ui.views.GenericBottomSheet
+import com.samourai.sentinel.ui.views.refuseObscuredTouches
 import com.samourai.sentinel.ui.views.SuccessfulBottomSheet
 import com.samourai.sentinel.util.ImportLimits
-import com.samourai.sentinel.util.MonetaryUtil
 import com.samourai.sentinel.util.apiScope
 import com.samourai.wallet.SamouraiWalletConst
 import com.samourai.wallet.api.backend.beans.UnspentOutput
@@ -112,6 +113,7 @@ class SweepPrivKeyFragment : GenericBottomSheet {
     private val previewBottomSheet = PreviewBottomSheet()
     private var pubKeyString = ""
     var privKeyReader: PrivKeyReader? = null
+    private var utxoLookup: Job? = null
     private var _binding: FragmentBottomsheetViewPagerBinding? = null
     private val binding get() = _binding!!
 
@@ -176,16 +178,18 @@ class SweepPrivKeyFragment : GenericBottomSheet {
 
 
     private fun validate(payload: String) {
+        // A second Next while the first lookup is still running replaces
+        // it, so a stale key can't land in the preview.
+        utxoLookup?.cancel()
+        utxoLookup = null
         setSweepValidationLoading(view, true)
         when {
             PrivKeyReader(payload.trim(), SentinelState.getNetworkParam()).format != null -> {
-                privKeyReader = PrivKeyReader(payload.trim(), SentinelState.getNetworkParam())
-                apiScope.launch {
+                val reader = PrivKeyReader(payload.trim(), SentinelState.getNetworkParam())
+                privKeyReader = reader
+                utxoLookup = apiScope.launch {
                     try {
-                        withContext(Dispatchers.Default) {
-                            findUTXOs()
-                            previewBottomSheet.setPrivKeyReader(privKeyReader!!)
-                        }
+                        findUTXOs(reader)
                     } catch (e: ApiService.ApiNotConfigured) {
                         // #125: fetchAddressForSweep (:175) -> getWallet -> buildClient
                         // -> getAPIUrl (:318/:326) on an unpaired install, with no catch
@@ -210,36 +214,49 @@ class SweepPrivKeyFragment : GenericBottomSheet {
         }
     }
 
-    private suspend fun findUTXOs(timelockDerivationIndex: Int = -1) {
+    /**
+     * Checks every address format before the collection picker is shown.
+     * The picker used to appear on the first format with UTXOs while the
+     * rest were still being checked over Tor, before the preview had the
+     * key, so an early pick of a wallet collection closed the preview
+     * without a word. The key-entry page keeps its loading card until the
+     * loop is done, and the preview gets its full state on Main before
+     * the pager moves.
+     */
+    private suspend fun findUTXOs(reader: PrivKeyReader, timelockDerivationIndex: Int = -1) {
         val apiService: ApiService by KoinJavaComponent.inject(ApiService::class.java)
-        var foundUTXO = false
+        var found: Pair<BipFormat, MutableList<UnspentOutput>>? = null
         withContext(Dispatchers.IO) {
             val bipFormats: Collection<BipFormat> = getBipFormats(timelockDerivationIndex)
             bipFormats.forEach {
-                val address = it.getToAddress(privKeyReader!!.key, privKeyReader!!.params)
+                val address = it.getToAddress(reader.key, reader.params)
                 // No runBlocking: this is already inside withContext(Dispatchers.IO)
                 // within a suspend function, so it can simply await. runBlocking here
                 // pinned the thread and could deadlock.
                 val items = apiService.fetchAddressForSweep(address)
                 if (items.isNotEmpty()) {
-                    previewBottomSheet.setUTXOList(items)
-                    previewBottomSheet.setBipFormat(it)
-                    binding.pager.setCurrentItem(1, true)
-                    foundUTXO = true
+                    // Same as before: the last format with UTXOs is the one swept.
+                    found = it to items
                 }
             }
-            if (!foundUTXO) {
-                if (isAdded && activity != null) {
-                    requireActivity().runOnUiThread {
-                        Toast.makeText(
-                            context,
-                            "This private key doesn't have any UTXOs",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }
+        }
+        withContext(Dispatchers.Main) {
+            if (!isAdded || activity == null) return@withContext
+            val result = found
+            if (result == null) {
+                Toast.makeText(
+                    context,
+                    "This private key doesn't have any UTXOs",
+                    Toast.LENGTH_SHORT
+                ).show()
                 dismiss()
+                return@withContext
             }
+            previewBottomSheet.setUTXOList(result.second)
+            previewBottomSheet.setBipFormat(result.first)
+            previewBottomSheet.setPrivKeyReader(reader)
+            setSweepValidationLoading(view, false)
+            binding.pager.setCurrentItem(1, true)
         }
     }
 
@@ -654,6 +671,7 @@ class PreviewBottomSheet : GenericBottomSheet() {
     )
     private var netWorkJobs: ArrayList<Job?> = arrayListOf()
     val feeRepository: FeeRepository by KoinJavaComponent.inject(FeeRepository::class.java)
+    private val prefsUtil: PrefsUtil by KoinJavaComponent.inject(PrefsUtil::class.java)
     val apiService: ApiService by KoinJavaComponent.inject(ApiService::class.java)
 
 
@@ -686,6 +704,7 @@ class PreviewBottomSheet : GenericBottomSheet() {
             binding.changePubkey.visibility = View.GONE
         }
 
+        binding.sweepBtn.refuseObscuredTouches()
         binding.sweepBtn.setOnClickListener {
             apiScope.launch {
                 // #477 (leg 4): verify every claimed utxo against the chain
@@ -960,7 +979,7 @@ class PreviewBottomSheet : GenericBottomSheet() {
         binding.fromAddress.text = ZebraStripedAddress.stripe(
             requireContext(), utxos[0].addr
         )
-        binding.amount.text = "${MonetaryUtil.getInstance().getBTCDecimalFormat(UnspentOutput.sumValue(utxos))} BTC"
+        binding.amount.text = SweepPreviewAmounts.balanceText(UnspentOutput.sumValue(utxos), streetMode())
     }
 
     private fun setUpFee() {
@@ -1064,14 +1083,12 @@ class PreviewBottomSheet : GenericBottomSheet() {
             }
             setFeeLabels()
             selectedFee = (value * 1000).toLong()
-            binding.totalMinerFee.text =
-                "${computeFee(bipFormat, utxoList, selectedFee.div(1000.0).toLong())} sats"
+            showCost(computeFee(bipFormat, utxoList, selectedFee.div(1000.0).toLong()))
             feeRange = sliderVal
             view?.findViewById<ConstraintLayout>(R.id.sweepPreviewCircularProgress)?.visibility = View.GONE
         }
         binding.feeSelector.estBlockTime.text = "$nbBlocks blocks"
-        binding.totalMinerFee.text =
-            "${computeFee(bipFormat, utxoList, selectedFee.div(1000.0).toLong())} sats"
+        showCost(computeFee(bipFormat, utxoList, selectedFee.div(1000.0).toLong()))
         setUpCustomFee(multiplier)
     }
 
@@ -1091,7 +1108,7 @@ class PreviewBottomSheet : GenericBottomSheet() {
             onRate = { perKb ->
                 selectedFee = perKb.toLong()
                 val fee = computeFee(bipFormat, utxoList, selectedFee.div(1000.0).toLong())
-                binding.totalMinerFee.text = "$fee sats"
+                showCost(fee)
                 val left = UnspentOutput.sumValue(utxoList) - fee
                 if (left <= SamouraiWalletConst.bDust.toLong()) {
                     binding.feeSelector.customFeeLayout.error =
@@ -1108,8 +1125,7 @@ class PreviewBottomSheet : GenericBottomSheet() {
             onBackToSlider = {
                 setFeeLabels()
                 selectedFee = (sliderRate() * 1000).toLong()
-                binding.totalMinerFee.text =
-                    "${computeFee(bipFormat, utxoList, selectedFee.div(1000.0).toLong())} sats"
+                showCost(computeFee(bipFormat, utxoList, selectedFee.div(1000.0).toLong()))
                 setSweepEnabled(true)
             },
         ).also {
@@ -1117,6 +1133,13 @@ class PreviewBottomSheet : GenericBottomSheet() {
             it.showFreshness(feeRepository.freshness())
         }
     }
+
+    /** #643: every cost readout goes through here, so street mode masks it on each rewrite. */
+    private fun showCost(feeSats: Long) {
+        binding.totalMinerFee.text = SweepPreviewAmounts.costText(feeSats, streetMode())
+    }
+
+    private fun streetMode(): Boolean = prefsUtil.streetMode == true
 
     private fun setSweepEnabled(enabled: Boolean) {
         binding.sweepBtn.isEnabled = enabled

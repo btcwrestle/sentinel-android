@@ -114,6 +114,7 @@
 
     <com.google.android.material.button.MaterialButton
         android:id="@+id/importStartBtn"
+        android:filterTouchesWhenObscured="true"
         android:layout_width="match_parent"
         android:layout_height="64dp"
         android:layout_marginStart="16dp"

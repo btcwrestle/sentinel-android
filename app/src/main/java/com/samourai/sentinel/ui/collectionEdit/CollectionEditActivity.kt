@@ -13,6 +13,7 @@ import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.viewModels
+import androidx.core.view.isVisible
 import androidx.core.widget.NestedScrollView
 import androidx.lifecycle.Observer
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -186,11 +187,7 @@ class CollectionEditActivity : SentinelActivity() {
                     }
 
                     if (newPubKey?.pubKey?.let { model.getPubKey(it) } != null) {
-                        this@CollectionEditActivity.showFloatingSnackBar(
-                            binding.collectionDetailsRootLayout,
-                            text = "Public key already exists in this collection",
-                            duration = Snackbar.LENGTH_LONG
-                        )
+                        showDuplicateKeySnackBar()
                         // #243: this early return used to leave the VM's key
                         // list unset - the screen rendered empty, a straight
                         // save was a silent no-op, and adding any key then
@@ -513,11 +510,7 @@ class CollectionEditActivity : SentinelActivity() {
             if (it != null) {
                 val items: ArrayList<PubKeyModel> = arrayListOf()
                 if (viewModel.getCollection().value?.getPubKey(it.pubKey) != null) {
-                    this@CollectionEditActivity.showFloatingSnackBar(
-                        binding.collectionDetailsRootLayout,
-                        text = "Public key already exists in this collection",
-                        duration = Snackbar.LENGTH_LONG
-                    )
+                    showDuplicateKeySnackBar()
                 } else {
                     //Add all existing public keys
                     viewModel.getPubKeys().value?.let { it1 -> items.addAll(it1) }
@@ -532,6 +525,23 @@ class CollectionEditActivity : SentinelActivity() {
             }
         }
         bottomSheetFragment.show(supportFragmentManager, bottomSheetFragment.tag)
+    }
+
+    /**
+     * #618: the duplicate-key refusal used to dock at the window bottom,
+     * underneath the ADD NEW button, so the message was easy to miss.
+     * One helper for both refusal paths, anchored to that button when
+     * it is visible so the bar rides above it. A GONE or otherwise
+     * hidden button is not used as an anchor: Material still finds a
+     * GONE view and then places the bar off-screen.
+     */
+    fun showDuplicateKeySnackBar() {
+        this@CollectionEditActivity.showFloatingSnackBar(
+            binding.collectionDetailsRootLayout,
+            text = "Public key already exists in this collection",
+            anchorView = R.id.addNewPubFab.takeIf { binding.addNewPubFab.isVisible },
+            duration = Snackbar.LENGTH_LONG
+        )
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
