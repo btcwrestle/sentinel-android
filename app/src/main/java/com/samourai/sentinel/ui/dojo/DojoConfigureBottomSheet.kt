@@ -32,6 +32,8 @@ import com.invertedx.hummingbird.QRScanner
 import com.samourai.sentinel.R
 import com.samourai.sentinel.api.TlsPolicy
 import com.samourai.sentinel.core.DerivedNetwork
+import com.samourai.sentinel.core.DojoChain
+import com.samourai.sentinel.core.DojoChainWhisper
 import com.samourai.sentinel.core.DojoReportedVersion
 import com.samourai.sentinel.core.NetworkClassifier
 import com.samourai.sentinel.core.SentinelState
@@ -1117,6 +1119,29 @@ class DojoConfigureBottomSheet : GenericBottomSheet() {
         val appNetworkName = networkName(prefsUtil.testnet == true)
         val evidenceName = (declaredNetwork ?: NetworkClassifier.fromUrl(pairingUrl))
             ?.let { networkName(it == DerivedNetwork.TESTNET) }
+        // #351: the chain guard, one level under the network decision.
+        // The network decision above stays the only mainnet authority;
+        // this warns on the #348 shape alone - app in testnet mode (its
+        // generation is testnet3, SentinelState resolves
+        // fromID(ID_TESTNET)) against a differently-mounted testnet
+        // index. Convention evidence only, so the warning is loud but
+        // Pair stays available - a relabelled mount could false-positive;
+        // the refuse arm below stays driven by the network decision,
+        // never this one. Mainnet-mode mismatches stay with the network
+        // guard - one warning per dialog.
+        val chainDecision = pairingChainDecision(
+            appIsTestnet = prefsUtil.testnet == true,
+            whisper = DojoChainWhisper.fromUrl(pairingUrl),
+        )
+        val chainMessage =
+            if (chainDecision == PairingChainDecision.CONFIRM_CHAIN_MISMATCH) {
+                "\n\n" + getString(
+                    R.string.dojo_pairing_chain_mismatch,
+                    DojoChainWhisper.fromUrl(pairingUrl)?.let { chainName(it) } ?: "",
+                )
+            } else {
+                ""
+            }
         val message = getString(R.string.dojo_pairing_confirm_message) + when (decision) {
             is PairingNetworkDecision.ProceedAndSetNetwork ->
                 "\n\n" + getString(
@@ -1136,7 +1161,7 @@ class DojoConfigureBottomSheet : GenericBottomSheet() {
                     appNetworkName
                 )
             else -> ""
-        }
+        } + chainMessage
         // The message sits inside the scrolling view, not on the builder:
         // setMessage plus setView gives the dialog two middle panels, and a
         // tall body then pushes Pair / Don't pair off screen.
@@ -1241,6 +1266,17 @@ class DojoConfigureBottomSheet : GenericBottomSheet() {
      */
     private fun networkName(isTestnet: Boolean): String =
         getString(if (isTestnet) R.string.network_testnet else R.string.network_mainnet)
+
+    /**
+     * #351: the chain names for the mismatch warning. Spelled out, not
+     * capitalized enum names: "testnet4" reads as the chain everyone
+     * knows; the network names (Testnet/Mainnet) stay with [networkName].
+     */
+    private fun chainName(chain: DojoChain): String = when (chain) {
+        DojoChain.TESTNET_3 -> "testnet3"
+        DojoChain.TESTNET_4 -> "testnet4"
+        DojoChain.TESTNET_5 -> "testnet5"
+    }
 
     /**
      * #261: Pair tapped - the consent is spent and the connect
