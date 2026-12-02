@@ -9,18 +9,13 @@ name: Dependency snapshot
 
 on:
   workflow_dispatch:
+  # No paths filter on purpose: dependency-snapshot-gate.yml waits for
+  # a run of this workflow on every PR head SHA and on the weekly
+  # default-branch check, so a docs-only change must still produce one.
   push:
     branches:
       - master
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
-      - "qa/**"
   pull_request:
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
-      - "qa/**"
 
 permissions:
   contents: read
@@ -34,10 +29,11 @@ jobs:
     name: Generate dependency snapshot
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    # Least privilege: the artifact upload uses the runtime token, not
+    # GITHUB_TOKEN, so contents: read is enough. This job runs PR-controlled
+    # Gradle code on same-repo PRs and must not hold actions: write.
     permissions:
       contents: read
-      # Needed to upload the snapshot artifact. contents stays read-only.
-      actions: write
 
     steps:
       - name: Check out repository
@@ -79,3 +75,4 @@ jobs:
           dependency-graph: generate-and-upload
           artifact-retention-days: 5
           dependency-graph-continue-on-failure: false
+          validate-wrappers: true

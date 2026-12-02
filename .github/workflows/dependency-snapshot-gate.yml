@@ -1,7 +1,10 @@
 name: Dependency snapshot gate
 
-# #557: fails closed. A PR cannot merge while the snapshot pipeline
-# for its head SHA is red, missing, or skipped. The previous gate
+# #557: fails closed. This check goes red while the snapshot pipeline
+# for the PR head SHA is red, missing, or skipped. It only blocks a
+# merge once it is added as a required status check in the repository
+# ruleset (post-merge setting), and a PR can edit this file, so it is
+# hygiene, not a security boundary. The previous gate
 # queried GET /dependency-graph/snapshots, which is not a supported
 # API and 404s. The 404 JSON body plus a fallback "0" was not a
 # number, so the numeric test did not fail and the job passed in ~2s,
