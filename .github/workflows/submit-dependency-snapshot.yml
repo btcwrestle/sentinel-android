@@ -19,13 +19,16 @@ jobs:
     name: Download and submit dependency snapshot
     runs-on: ubuntu-26.04
     timeout-minutes: 15
-    # Only a completed "Dependency snapshot" run against the default
-    # branch may submit: a fork PR run cannot hold contents:write, and
-    # a same-repo PR run's snapshot would shadow the reviewed master
-    # snapshot of its merge commit.
+    # Only a successful push of "Dependency snapshot" on this
+    # repository's default branch may submit. A fork whose branch is
+    # also named the same as the default branch must not get
+    # contents:write, and a same-repo PR run's snapshot would shadow
+    # the reviewed master snapshot of its merge commit.
     if: >
       github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_branch == github.event.repository.default_branch
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     permissions:
       actions: read
       # Submission to the dependency graph API needs contents:write;

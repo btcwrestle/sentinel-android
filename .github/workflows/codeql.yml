@@ -80,11 +80,13 @@ jobs:
           set -euo pipefail
           chmod +x ./gradlew
           # Traces :app staging debug (the reviewed flavor) plus the
-          # bundled modules. assemble, not test: the test frameworks do
-          # not add to the analyzed source set.
+          # bundled modules. bitcoinj and extlibj are java-library
+          # modules, so they expose assemble, not assembleDebug.
+          # assemble, not test: the test frameworks do not add to the
+          # analyzed source set.
           ./gradlew --stacktrace :app:assembleStagingDebug \
-            :bitcoinj:assembleDebug \
-            :extlibj:assembleDebug \
+            :bitcoinj:assemble \
+            :extlibj:assemble \
             :boltzmann-java:assemble \
             :hummingbird-android:assembleDebug \
             :xmanager-protocol:assemble
