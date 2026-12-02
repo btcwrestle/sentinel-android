@@ -53,11 +53,13 @@ import com.samourai.sentinel.databinding.AdvancedReceiveFragmentBinding
 import com.samourai.sentinel.ui.SentinelActivity
 import com.samourai.sentinel.ui.views.confirm
 import com.samourai.sentinel.util.FormatsUtil
+import com.samourai.sentinel.util.receivePathFor
+import com.samourai.sentinel.ui.collectionDetails.send.pubIsCrossNetwork
+import com.samourai.sentinel.ui.utils.ZebraStripedAddress
 import com.samourai.wallet.segwit.SegwitAddress
 import com.samourai.wallet.util.XPUB
 import org.bitcoinj.core.Address
 import org.bitcoinj.core.Coin
-import org.bitcoinj.core.NetworkParameters
 import org.bitcoinj.uri.BitcoinURI
 import java.io.File
 import java.io.FileNotFoundException
@@ -94,6 +96,8 @@ class ReceiveFragment : Fragment() {
     private val receiveViewModel: ReceiveViewModel by viewModels()
     private lateinit var advancedContainer: ConstraintLayout
     private val HARDENED = 2147483648
+    // #654: the cross-network empty notice says itself once per view.
+    private var crossNetworkEmptySaid = false
     private val POSTMIX_ACC = 2147483646L
     private val PREMIX_ACC = 2147483645L
     private val BADBANK_ACC = 2147483644L
@@ -305,7 +309,12 @@ class ReceiveFragment : Fragment() {
         display?.getSize(size)
         val imgWidth = size.x - 200
         val addr = getAddress()
-        receiveAddressText.text = addr
+        // #635: always-on zebra here - the address is the point of
+        // this screen. All .text consumers read the plain string
+        // back; the spans only recolor, never rewrite.
+        receiveAddressText.text =
+            if (addr.isEmpty()) addr
+            else ZebraStripedAddress.stripe(requireContext(), addr)
 
         try {
             val amount = NumberFormat.getInstance(Locale.US).parse(btcEditText.getText().toString().trim { it <= ' ' })
@@ -355,7 +364,6 @@ class ReceiveFragment : Fragment() {
 
     fun getPath(): String {
         val newPubkeys = collection.pubs.filter { isPubAllowedToReceive(it) }.map { it }.toMutableList()
-        var path = "m/"
 
         if (newPubkeys.size == 0) {
             return ""
@@ -364,17 +372,18 @@ class ReceiveFragment : Fragment() {
         if (newPubkeys[pubKeyIndex].type == AddressTypes.ADDRESS) {
             return newPubkeys[pubKeyIndex].pubKey
         }
-        val pubKey = newPubkeys[pubKeyIndex]
-        val xpub = XPUB(pubKey.pubKey)
-        xpub.decode()
 
-        path += pubKey.getPurpose().toString() + "'/" // add purpose
-        path += if (SentinelState.getNetworkParam() == NetworkParameters.testNet3()) "1'/" else "0'/" //add coin type
-        path += (xpub.child + HARDENED).toString() + "'/" // add account
-        path += "0/" //add change
-        path += pubKey.account_index.toString() +"" // add index
-
-        return path
+        // #647: the path line renders off the one shared renderer
+        // (util/DerivationPath) - the same string the destination
+        // picker's row shows for the pub a tap would resolve, so the
+        // two screens are comparable from the device. The empty-pubs
+        // and standalone-address guards stay local (this caller's
+        // contract); behind them the renderer never returns null, so
+        // a null here is a logic bug and says so loudly - never a
+        // silent fallback to a blank line.
+        return requireNotNull(
+            receivePathFor(newPubkeys[pubKeyIndex], SentinelState.isTestNet())
+        ) { "#647: standalone-address pub reached the shared path renderer" }
     }
 
 
@@ -451,6 +460,12 @@ class ReceiveFragment : Fragment() {
     }
 
     private fun isPubAllowedToReceive (pubkey: PubKeyModel): Boolean {
+        // #654: an off-network pub is refused like a whirlpool account
+        // is - its derivation would run on the ACTIVE network's
+        // parameters and hand out an address that belongs to no wallet
+        // the recipient tracks (DestinationNetworkGuard.kt). The
+        // dropdown never offers one; getAddress never derives one.
+        if (pubIsCrossNetwork(pubkey, SentinelState.isTestNet())) return false
         return if (pubkey.type != AddressTypes.ADDRESS) {
             val xpub = XPUB(pubkey.pubKey)
             xpub.decode()
@@ -480,6 +495,23 @@ class ReceiveFragment : Fragment() {
                 tvPath.text = getPath()
             }
 
+        } else if (!crossNetworkEmptySaid &&
+            collection.pubs.any { pubIsCrossNetwork(it, SentinelState.isTestNet()) }
+        ) {
+            // #654: an empty dropdown is silent no longer when the
+            // emptiness is cross-network - the only new refusal.
+            // Account-exclusion emptiness keeps today's quiet shape:
+            // a whirlpool-only import had nothing to name before
+            // either. Once per view.
+            crossNetworkEmptySaid = true
+            Toast.makeText(
+                requireContext(),
+                getString(
+                    if (SentinelState.isTestNet()) R.string.send_destination_cross_network_testnet
+                    else R.string.send_destination_cross_network_mainnet
+                ),
+                Toast.LENGTH_LONG
+            ).show()
         }
 
     }

@@ -23,21 +23,22 @@
 
     <!-- #77: switch between the slider and a typed sat/vB rate. Hidden by
          default: this layout is shared with the Sweep preview, and only the
-         Send screen wires it (SendFragment.setUpCustomFee). -->
+         Send screen wires it (SendFragment.setUpCustomFee).
+         #712: baseline-aligned with the heading - box-centring constraints
+         drift at large font scales. -->
     <com.google.android.material.button.MaterialButton
         android:id="@+id/customFeeToggle"
         style="@style/Widget.MaterialComponents.Button.TextButton"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginEnd="8dp"
+        android:layout_marginEnd="16dp"
         android:minHeight="0dp"
         android:text="@string/fee_custom"
         android:textAllCaps="false"
         android:textColor="?attr/colorAccent"
         android:visibility="gone"
-        app:layout_constraintBottom_toBottomOf="@+id/textView6"
+        app:layout_constraintBaseline_toBaselineOf="@+id/textView6"
         app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintTop_toTopOf="@+id/textView6"
         tools:visibility="visible" />
 
     <!-- #77 option 4: says when the estimates behind the slider are old

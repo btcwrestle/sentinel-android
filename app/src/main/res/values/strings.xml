@@ -576,10 +576,17 @@
     <string name="send_error_no_funds" translatable="false">No spendable coins in this collection</string>
     <string name="send_error_insufficient_funds" translatable="false">More than the spendable balance</string>
     <string name="send_error_cannot_compose" translatable="false">Cannot build a transaction from these inputs</string>
+    <!-- #702: the named refusal for an unpaired Dojo, instead of the vague
+         cannot-compose the ApiNotConfigured throw used to flatten into. -->
+    <string name="send_error_dojo_not_connected" translatable="false">Dojo not connected. Cannot select inputs</string>
+    <!-- #702: neutral advisory while a sync round has input selection
+         quieted; gone once the round lands the honest verdict. -->
+    <string name="send_syncing_input_note" translatable="false">Syncing with the Dojo. Input selection will catch up when the sync finishes.</string>
     <!-- Prev-tx verification fails closed. The sentence does not name the input. -->
     <string name="send_error_prev_tx_unverified" translatable="false">Unable to verify the previous transaction</string>
     <!-- #612: the Dojo did not answer the prev-tx fetch. Shown above COMPOSE with Retry. -->
-    <string name="send_error_no_dojo" translatable="false">No Dojo paired. Pair a Dojo in Settings</string>
+    <string name="send_error_no_dojo" translatable="false">No Dojo paired. Pair a Dojo on the Network page</string>
+    <string name="send_error_change_is_destination" translatable="false">This is the change address of this wallet</string>
     <string name="send_error_dojo_unreachable" translatable="false">Could not reach Dojo</string>
     <string name="send_retry" translatable="false">Retry</string>
     <!-- #612: shown above COMPOSE UNSIGNED TRANSACTION while compose checks each input's previous transaction with the Dojo. -->
@@ -617,7 +624,10 @@
     <string name="send_error_selection_missing" translatable="false">A selected coin is no longer unspent. Review your coin selection</string>
     <!-- #566: the reviewed PSBT could not be exported, or is no longer the one on screen. -->
     <string name="send_psbt_rebuilding" translatable="false">The transaction is still updating. Try again.</string>
+    <!-- #706: the review QR could not be built. -->
+    <string name="send_qr_failed" translatable="false">This transaction is too large to show as a QR. Try fewer coins.</string>
     <string name="send_psbt_unusable" translatable="false">This transaction could not be built. Try again.</string>
+    <string name="send_review_edited" translatable="false">The amount, fee or address changed. Compose again.</string>
     <string name="send_review_inputs_changed" translatable="false">A coin in this transaction was spent or frozen. Review it again.</string>
     <string name="send_export_again" translatable="false">This transaction is no longer here. Export it again.</string>
     <string name="send_export_failed" translatable="false">Could not save the file.</string>
@@ -720,4 +730,41 @@
     <string name="explorer_third_party_guidance" translatable="false">The private option is a paired Dojo explorer. Pair a Community Dojo that publishes an explorer, or set Custom in Settings > Explorer.</string>
     <string name="explorer_third_party_guidance_paired" translatable="false">The private option is your paired Dojo explorer. Switch to it in Settings > Explorer.</string>
     <string name="explorer_third_party_continue" translatable="false">Continue</string>
-</resources>
+    <!-- #635: fresh-destination messages - loud both ways. -->
+    <string name="send_destination_fresh_confirmed">Fresh address confirmed - unused, no label</string>
+    <!-- #646 leg 4: the confirmed verdict names the index the walk landed on. -->
+    <string name="send_destination_fresh_confirmed_index">Fresh address confirmed - receive index %1$d, unused, no label</string>
+    <string name="send_destination_unverified">Destination could not be re-verified against the selected collection</string>
+    <string name="send_destination_none_fresh">No unused receive address found in the selected collection</string>
+    <string name="send_destination_picker_title">Send to one of my collections</string>
+    <string name="send_destination_picker_empty">No collections to send to</string>
+    <string name="send_destination_picker_btn">Send to my wallet</string>
+    <string name="send_destination_label_hint">Label (optional)</string>
+    <string name="send_destination_no_receive_pub">This collection has no receive account to send to</string>
+    <!-- #654 QA: the cross-network refusal - a direction-specific
+         pair for all three doors (picker tap, walk notice, receive
+         empty). Arg-less: the walk's notice is a plain string id
+         consumed by toast(resId), which cannot format args. Both
+         sentences sit at the import door's known-good toast length;
+         the single generic sentence was truncated on device. -->
+    <string name="send_destination_cross_network_mainnet">Can\'t send to a Testnet collection from Mainnet</string>
+    <string name="send_destination_cross_network_testnet">Can\'t send to a Mainnet collection from Testnet</string>
+    <string name="send_tx_diagram_payment">Payment</string>
+    <string name="send_tx_diagram_change">Change</string>
+    <string name="send_tx_diagram_input">Input %1$d</string>
+    <string name="send_tx_diagram_fee">Fee</string>
+    <!-- #644 slice 3: Sparrow's high-fee warning - strictly above 10%
+         of the payment; the fee row tints amber and this sentence rides
+         the card footer. -->
+    <string name="send_tx_diagram_fee_high">High fee: over 10% of the payment goes to miners</string>
+    <string name="send_tx_diagram_no_change">No change output - this spends the selected coins entirely</string>
+    <!-- #644 slice 1: Sparrow-style pagination - the aggregate row when a side
+         overflows its cap (8 inputs / 6 outputs), and the center node label. -->
+    <string name="send_tx_diagram_more">%1$d more…</string>
+    <string name="send_tx_diagram_transaction">Transaction</string>
+    <!-- #669: the compose progress note - shown while selection
+         validation runs, so the button reads as busy, not dead. -->
+    <string name="send_computing" translatable="false">Calculating…</string>
+    <!-- #706: the same note from the Compose tap until the review opens. -->
+    <string name="send_composing_tap" translatable="false">Composing…</string>
+    </resources>

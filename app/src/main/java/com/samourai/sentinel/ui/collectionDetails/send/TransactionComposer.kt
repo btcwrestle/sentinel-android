@@ -22,6 +22,7 @@ import com.samourai.wallet.send.MyTransactionOutPoint
 import com.samourai.wallet.send.UTXO
 import com.samourai.wallet.util.FormatsUtilGeneric
 import com.samourai.wallet.util.XPUB
+import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
@@ -48,6 +49,14 @@ import java.util.Vector
 class TransactionComposer {
 
     open class ComposeException(displayMessage: String) : Exception(displayMessage)
+
+    /**
+     * The destination pays this wallet's next change script, so the
+     * payment amount would be overwritten in the receivers map. The
+     * send screen names this instead of the generic compose refusal.
+     */
+    class ChangeIsDestinationException :
+        ComposeException("Change address is the destination")
 
     /**
      * #612: the previous transaction of an input could not be checked.
@@ -156,7 +165,12 @@ class TransactionComposer {
         spendAll: Boolean = false
     ): Boolean {
         composeMutex.withLock {
-            if (selectPubKeyModel == null) {
+            // #635: the null check was dead - the field is declared
+            // non-null, so a compose before any setPubKey crashed later
+            // at selectPubKeyModel[0]. An empty list is the real "no
+            // account" state; refuse it here - the send screen already
+            // turns a false return into its cannot-compose message.
+            if (selectPubKeyModel.isEmpty()) {
                 return false;
             }
             receivers = hashMapOf()
@@ -317,6 +331,21 @@ class TransactionComposer {
                 receivers.clear()
                 receivers[address] = BigInteger.valueOf(amount)
 
+                // #635: spend-all exact-zero invariant. This branch fires
+                // when the pre-fee amount equalled the selected balance,
+                // so selected - amount - fee must be exactly zero here.
+                // Any drift - a rounding change, a fee edit - would
+                // otherwise surface as dust or a stray change output in a
+                // PSBT whose numbers no longer match what was reviewed.
+                val spendAllRemainder =
+                    totalValueSelected - (amount.toLong() + fee.toLong()) +
+                        remainderDriftForTest
+                if (spendAllRemainder != 0L) {
+                    throw ComposeException(
+                        "Spend-all remainder is not zero ($spendAllRemainder)"
+                    )
+                }
+
             }
 
             change = totalValueSelected - (amount + fee.toLong())
@@ -342,6 +371,16 @@ class TransactionComposer {
 
             val changeAddress = getNextChangeAddress(accountIdx1, changeType)
                 ?: throw ComposeException("Change address is invalid");
+
+            // #635: receivers is keyed by address, so a change address
+            // equal to the destination would overwrite the payment amount
+            // with the change value on the next line. Refused always -
+            // including a spend-all whose zero-value entry would be
+            // stripped a few lines down - so the rule never depends on
+            // downstream cleanup staying correct.
+            if (sameOutputScript(changeAddress, address)) {
+                throw ChangeIsDestinationException()
+            }
             receivers[changeAddress] = BigInteger.valueOf(change)
 
 
@@ -363,6 +402,9 @@ class TransactionComposer {
             val transaction = try {
                 SendFactory.getInstance()
                     .makeTransaction(accountIdx1.toInt(), outPoints, receivers)
+            } catch (e: CancellationException) {
+                // A cancelled compose is not an "Unable to create tx".
+                throw e
             } catch (e: Exception) {
                 throw ComposeException("Unable to create tx").apply { initCause(e) }
             }
@@ -401,7 +443,7 @@ class TransactionComposer {
 
          */
 
-            // BIP69 sorts outputs by value then script, so the change output is
+            // #668: outputs are shuffled at compose, so the change output is
             // not a fixed index. A signer that trusts PSBT_OUT_BIP32_DERIVATION
             // will display that output as change, so the derivation belongs
             // only on the output whose script is the wallet change path.
@@ -745,21 +787,43 @@ class TransactionComposer {
     /**
      * Output script [SendFactory] would put on the wire for [address].
      * Matching this against [org.bitcoinj.core.Transaction.getOutputs] is what
-     * keeps the change derivation on the change output after BIP69 sorting.
+     * keeps the change derivation on the change output whatever the output order.
      */
-    private fun scriptForAddress(address: String): ByteArray {
-        val params = SentinelState.getNetworkParam()
-        return if (FormatsUtil.isValidBech32(address)) {
-            Bech32UtilGeneric.getInstance().computeScriptPubKey(address, params)
-        } else {
-            ScriptBuilder.createOutputScript(
-                Address.fromBase58(params, address)
-            ).program
-        }
-    }
+    private fun scriptForAddress(address: String): ByteArray = outputScriptFor(address)
+
+    /**
+     * Test seam, inert (0) in production: added to the spend-all
+     * remainder so a test can drive the refusal the invariant exists for.
+     */
+    @VisibleForTesting
+    internal var remainderDriftForTest: Long = 0L
 
     companion object {
         private const val TAG = "TransactionComposer"
+
+        /**
+         * The output script [address] pays on the wire. An address that
+         * does not decode throws (callers treat that as a refusal).
+         */
+        internal fun outputScriptFor(address: String): ByteArray {
+            val params = SentinelState.getNetworkParam()
+            return if (FormatsUtil.isValidBech32(address)) {
+                Bech32UtilGeneric.getInstance().computeScriptPubKey(address, params)
+            } else {
+                ScriptBuilder.createOutputScript(
+                    Address.fromBase58(params, address)
+                ).program
+            }
+        }
+
+        /**
+         * #635: two addresses are the same destination when they pay the
+         * same output script - whatever the casing or encoding of the
+         * string. Receivers are keyed by script, so this is the question
+         * that matters; a string compare answered a different one.
+         */
+        internal fun sameOutputScript(a: String, b: String): Boolean =
+            outputScriptFor(a).contentEquals(outputScriptFor(b))
 
         /** Prev txs kept per Send screen. A max send of more coins refetches the rest. */
         internal const val PREV_TX_CACHE_MAX = 500

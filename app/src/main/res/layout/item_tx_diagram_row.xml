@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- #635: the row grows a vertical pair - the one-line name/value
+     strip, and under it the tap-to-reveal zebra line (gone until the
+     row's tap flips it). Padding moved to the root so both lines
+     share one left/right inset. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:gravity="center_vertical"
+    android:orientation="vertical"
+    android:paddingStart="8dp"
+    android:paddingEnd="8dp"
+    android:paddingTop="4dp"
+    android:paddingBottom="4dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <!-- #635: the return marker slot. QA #666 item 3: INVISIBLE, not
+             GONE - the 16dp is reserved on every row, icon or not, so all
+             rows share one geometry and none hugs the centerline. -->
+        <ImageView
+            android:id="@+id/txDiagramRowIcon"
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:contentDescription="@null"
+            android:visibility="invisible" />
+
+        <!-- QA #666: 14sp -> 12sp, joining the compose/UTXO amount style. -->
+        <!-- #698 QA: the title hugs the row's left edge and the amount rides
+             the right edge - the flex space between them is the air, so a
+             row never reads as one run-on string. #699 adds the 8dp floor
+             after the title: even the squeeze case cannot touch. -->
+        <TextView
+            android:id="@+id/txDiagramRowName"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:maxLines="1"
+            android:paddingStart="4dp"
+            android:paddingEnd="8dp"
+            android:textSize="12sp" />
+
+        <!-- #635 device QA: row names never yield width - the value column
+             is the flexible side, so under masking only the asterisks can
+             ever be cut. Names are never shortened, any mode. -->
+        <TextView
+            android:id="@+id/txDiagramRowValue"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="end"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textSize="12sp" />
+
+    </LinearLayout>
+
+    <!-- #635: the revealed address line - gone until the row's own tap
+         flips it (stage 2 wires the toggle). Monospace, so chunk widths
+         are uniform and the stripe reads as bars, not noise. No
+         maxLines: a 42-char bech32 wraps on a narrow card rather than
+         truncating - a cut address cannot be verified. The 20dp start
+         padding sits the line under the name, past the 16dp icon slot.
+         TalkBack: the spans only recolor, so the spoken address is the
+         true plain string. -->
+    <TextView
+        android:id="@+id/txDiagramRowAddress"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:fontFamily="@font/roboto_mono"
+        android:paddingStart="20dp"
+        android:paddingTop="2dp"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
+</LinearLayout>

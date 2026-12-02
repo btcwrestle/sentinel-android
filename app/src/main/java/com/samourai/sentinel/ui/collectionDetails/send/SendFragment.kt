@@ -11,7 +11,8 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
-import android.text.method.ScrollingMovementMethod
+import android.util.TypedValue
+import android.view.Choreographer
 import android.view.LayoutInflater
 import android.view.View
 import android.view.View.GONE
@@ -19,7 +20,10 @@ import android.view.View.VISIBLE
 import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
@@ -33,6 +37,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.transition.MaterialContainerTransform
 import com.samourai.sentinel.R
 import com.samourai.sentinel.core.SentinelState
+import com.samourai.sentinel.core.SyncRoundSignal
 import com.samourai.sentinel.data.AddressTypes
 import com.samourai.sentinel.data.PubKeyCollection
 import com.samourai.sentinel.data.PubKeyModel
@@ -46,6 +51,7 @@ import com.samourai.sentinel.ui.broadcast.BroadcastTx
 import com.samourai.sentinel.ui.fragments.AddNewPubKeyBottomSheet
 import com.samourai.sentinel.ui.utils.AndroidUtil
 import com.samourai.sentinel.ui.utils.PermissionResult
+import com.samourai.sentinel.ui.utils.PrefsUtil
 import com.samourai.sentinel.ui.utils.permissionResultOf
 import com.samourai.sentinel.ui.utils.hideKeyboard
 import com.samourai.sentinel.ui.views.codeScanner.CameraFragmentBottomSheet
@@ -53,6 +59,8 @@ import android.os.SystemClock
 import com.samourai.sentinel.ui.utils.shouldAdmitScan
 import com.samourai.sentinel.ui.utils.showFloatingSnackBar
 import com.samourai.sentinel.ui.utils.startDocumentPickerForResult
+import com.samourai.sentinel.ui.utils.ZebraStripedAddress
+import com.samourai.sentinel.util.BalanceDisplayFormatter
 import com.samourai.sentinel.util.FormatsUtil
 import com.samourai.sentinel.util.MonetaryUtil
 import com.samourai.sentinel.util.UtxoMetaUtil
@@ -64,7 +72,9 @@ import com.samourai.wallet.util.FormatsUtilGeneric
 import com.samourai.wallet.util.XPUB
 import com.sparrowwallet.hummingbird.UR
 import com.sparrowwallet.hummingbird.registry.RegistryType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.bouncycastle.util.encoders.Hex
@@ -72,6 +82,7 @@ import org.koin.java.KoinJavaComponent.inject
 import timber.log.Timber
 import java.math.BigDecimal
 import java.math.BigInteger
+import java.security.MessageDigest
 import java.text.DecimalFormat
 import java.util.*
 
@@ -84,6 +95,10 @@ class SendFragment : Fragment() {
     private val exchangeRateRepository: ExchangeRateRepository by inject(ExchangeRateRepository::class.java)
     private var address: String = ""
     private val feeRepository: FeeRepository by inject(FeeRepository::class.java)
+    // #666: the wallet's display selection (BTC / sats / masked) and
+    // street mode - the same singleton the home balance reads; the
+    // diagram rows follow it at render time.
+    private val prefsUtil: PrefsUtil by inject(PrefsUtil::class.java)
     private var feeLow: Long = 0L
     private var feeMed: Long = 0L
     private var feeHigh: Long = 0L
@@ -109,6 +124,12 @@ class SendFragment : Fragment() {
     // another activity) on top of the first.
     private val unsignedScreen = ScreenLatch()
     private val broadcastScreen = ScreenLatch()
+
+    // #706: the Compose tap has started a review that is not open yet.
+    // It opens when the diagram has painted and the QR frames are built.
+    private var reviewPending = false
+    private var diagramLanded = false
+    private var qrLanded = false
     private val exportMenu = ScreenLatch()
 
     // #350: the shared scan-gate state, the #247/#248 shape - payload and
@@ -116,7 +137,16 @@ class SendFragment : Fragment() {
     // decode callback re-fires while the same QR sits in frame; the gate
     // keeps a repeat inside the window out of the listeners below.
     private var lastDecodePayload: String? = null
-    private var lastDecodeAtMs = 0L
+    private var lastDecodeAtMs: Long = 0L
+
+    // #635: while true, the To field's text watcher is replaying the
+    // picker's fresh address and must not re-file it as a typed
+    // (external) destination.
+    private var applyingOwnDestination = false
+
+    // #713 leg-7: while true, the zebra re-stripe is replaying the To
+    // field's own text - neither text watcher may react to it.
+    private var stripingToField = false
 
     private val HARDENED = 2147483648
     private val PREMIX_ACC = 2147483645L
@@ -132,6 +162,8 @@ class SendFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        cancelQr()
+        reviewPending = false
         activity?.window?.releaseHideUntrustedOverlays(this)
         super.onDestroyView()
     }
@@ -247,6 +279,13 @@ class SendFragment : Fragment() {
             // the button until the new window is up, so a second tap
             // stacked a second Broadcast screen.
             if (!broadcastScreen.tryOpen()) return@setOnClickListener
+            // #635: proceed re-verifies the reviewed wallet. A reviewed
+            // input spent or frozen since the review closes it (the
+            // freshReview observer toasts) and the broadcast never starts.
+            if (!viewModel.recheckReviewedInputs()) {
+                broadcastScreen.tryClose()
+                return@setOnClickListener
+            }
             val host = context
             if (host == null) {
                 broadcastScreen.tryClose()
@@ -256,10 +295,21 @@ class SendFragment : Fragment() {
         }
 
         viewModel.psbtLive.observe(viewLifecycleOwner) {
+            // #671: the PSBT hex card is gone from the review sheet -
+            // Copy/Export read this same reviewed snapshot.
             generateQRCode(it)
             qrCodeString = it
-            fragmentSpendBinding.fragmentBroadcastTx.psbtText.text = it
-            fragmentSpendBinding.fragmentBroadcastTx.psbtText.movementMethod = ScrollingMovementMethod()
+        }
+
+        // #635: paint the pre-QR diagram for the snapshot the screen
+        // just opened - and clear the card when the review closes.
+        // #706: its landing is one half of what opens the review.
+        viewModel.txDiagram.observe(viewLifecycleOwner) {
+            renderTxDiagram(it)
+            if (reviewPending) {
+                diagramLanded = true
+                openReviewWhenReady()
+            }
         }
 
         // #566: a reviewed input was spent or frozen. Close the review
@@ -269,6 +319,41 @@ class SendFragment : Fragment() {
             viewModel.consumeFreshReview()
             toast(resId)
             closeUnsignedScreen()
+        }
+        // #635: the fresh-destination verdict - confirmed or refused -
+        // is said out loud, once.
+        viewModel.destinationNotice.observe(viewLifecycleOwner) { resId ->
+            if (resId == null) return@observe
+            viewModel.consumeDestinationNotice()
+            // #635: a confirmed own destination lands its fresh
+            // address in the To field; the watcher guard keeps the
+            // replay from filing it as a typed external destination.
+            if (resId == R.string.send_destination_fresh_confirmed) {
+                applyingOwnDestination = true
+                fragmentSpendBinding.btcAddress.setText(
+                    viewModel.destinationAddress()
+                )
+                applyingOwnDestination = false
+            }
+            // #646 leg 4: a confirmed verdict names the index the walk
+            // landed on, so a counter/walk divergence can never hide
+            // behind a bare "confirmed" again.
+            val walked = viewModel.destinationWalkIndex()
+            if (resId == R.string.send_destination_fresh_confirmed && walked != null) {
+                val host = context
+                if (host != null) {
+                    Toast.makeText(
+                        host,
+                        host.getString(
+                            R.string.send_destination_fresh_confirmed_index,
+                            walked
+                        ),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } else {
+                toast(resId)
+            }
         }
         // A do-not-spend mark does not rewrite the UTXO rows, so the
         // table observer never sees a freeze on its own. #612: the figure
@@ -282,17 +367,32 @@ class SendFragment : Fragment() {
             fragmentSpendBinding.composeBtn.alpha = if (it) 1f else 0.6f
         }
 
+        // #669/#685: the compose progress pair - the bar and its line
+        // live in the bottom strip now, above the Compose button, and
+        // show while selection validation runs OR the Compose-tap work
+        // does, so the button's wait reads as work in progress, not as
+        // a dead button.
+        viewModel.composing.observe(viewLifecycleOwner) { renderComposeStatus() }
+
         // #294: say why the button is disabled, on the field responsible.
         viewModel.spendBlocker.observe(viewLifecycleOwner) { showSpendBlocker(it) }
         fragmentSpendBinding.composeRetryBtn.setOnClickListener { viewModel.retryCompose() }
         viewModel.unsyncedXpubNote.observe(viewLifecycleOwner) { note ->
-            val label = fragmentSpendBinding.fragmentComposeTx.unsyncedXpubNote
+            val label = fragmentSpendBinding.unsyncedXpubNote
             label.text = note.orEmpty()
             label.visibility = if (note.isNullOrEmpty()) View.GONE else View.VISIBLE
+        }
+        // #702: the neutral round note - up while a sync round has the
+        // verdict quieted, gone the moment an honest verdict lands.
+        viewModel.roundNotice.observe(viewLifecycleOwner) { resId ->
+            val note = fragmentSpendBinding.roundNote
+            note.text = resId?.let { getString(it) }.orEmpty()
+            note.visibility = if (resId == null) View.GONE else View.VISIBLE
         }
         viewModel.selectableSpendable.observe(viewLifecycleOwner) { showAvailable() }
 
         setUpCoinControl()
+        setUpDestinationPicker()
 
         fragmentSpendBinding.fragmentBroadcastTx.psbtCopyBtn.setOnClickListener {
             val psbt = viewModel.psbtLive.value
@@ -367,19 +467,17 @@ class SendFragment : Fragment() {
             // then left that second screen up. A compose that produces
             // no PSBT releases the latch so the form can be retried.
             if (!unsignedScreen.tryOpen()) return@setOnClickListener
-            if (!viewModel.makeTx()) {
-                unsignedScreen.tryClose()
-                when (viewModel.takeSnapshotError()) {
-                    SendViewModel.PsbtSnapshotError.REBUILD_IN_FLIGHT ->
-                        toast(R.string.send_psbt_rebuilding)
-                    SendViewModel.PsbtSnapshotError.UNUSABLE ->
-                        toast(R.string.send_psbt_unusable)
-                    null -> Unit
-                }
-                return@setOnClickListener
-            }
-            requireActivity().window.statusBarColor = ContextCompat.getColor(requireContext(), R.color.v3_accent)
-            containerTransform(fragmentSpendBinding.fragmentBroadcastTx.unsignedTxView, fragmentSpendBinding.composeBtn)
+            // #685/#706: the bar goes up at the tap and a frame draws
+            // with it BEFORE the compose work starts - the work used to
+            // run inside this handler, so the frame never drew and only
+            // the status bar colour (a window attribute, applied apart
+            // from the view tree) showed. The review opens once the
+            // diagram and the QR frames have both landed.
+            reviewPending = true
+            diagramLanded = false
+            qrLanded = false
+            viewModel.beginComposeTap()
+            afterBarFrame { composeTap() }
         }
 
         setUpToolbar()
@@ -405,6 +503,66 @@ class SendFragment : Fragment() {
         if (viewModel.isWrongNetworkAddress(scanned)) {
             Toast.makeText(requireContext(), getString(R.string.send_error_wrong_network), Toast.LENGTH_LONG).show()
         }
+    }
+
+    /**
+     * #706: run [work] once a frame carrying the compose bar has been
+     * drawn. The first frame callback runs at the start of the frame
+     * that lays out and draws the bar; the second at the start of the
+     * next, after that frame was handed to the renderer.
+     */
+    private fun afterBarFrame(work: () -> Unit) {
+        val choreographer = Choreographer.getInstance()
+        choreographer.postFrameCallback {
+            choreographer.postFrameCallback {
+                if (_fragmentSpendBinding != null && reviewPending) work()
+            }
+        }
+    }
+
+    /** #706: the Compose-tap work - makeTx, then the diagram build. */
+    private fun composeTap() {
+        // #644: the label typed beside To is written at compose.
+        // Only a typed external destination is labelled - a fresh
+        // own-collection walk address must never be marked as
+        // handed out. A blank label writes nothing.
+        viewModel.setDestinationLabel(
+            fragmentSpendBinding.destinationLabelEditText.text?.toString().orEmpty()
+        )
+        if (!viewModel.makeTx()) {
+            unsignedScreen.tryClose()
+            when (viewModel.takeSnapshotError()) {
+                SendViewModel.PsbtSnapshotError.REBUILD_IN_FLIGHT ->
+                    // #702: a round in flight is the likelier reason
+                    // a rebuild is owed - say that, not "rebuilding".
+                    if (SyncRoundSignal.isRoundInFlight) {
+                        toast(R.string.send_syncing_input_note)
+                    } else {
+                        toast(R.string.send_psbt_rebuilding)
+                    }
+                SendViewModel.PsbtSnapshotError.UNUSABLE ->
+                    toast(R.string.send_psbt_unusable)
+                null -> Unit
+            }
+            // #685: no review opens - the bar comes down here.
+            reviewPending = false
+            viewModel.endComposeTap()
+            return
+        }
+        viewModel.buildTxDiagram()
+    }
+
+    /**
+     * #706: open the review once the diagram has painted and the QR
+     * frames are built, so the bar is up from the tap until the screen
+     * is there - not behind it while the screen is still empty.
+     */
+    private fun openReviewWhenReady() {
+        if (!reviewPending || !diagramLanded || !qrLanded) return
+        reviewPending = false
+        viewModel.endComposeTap()
+        requireActivity().window.statusBarColor = ContextCompat.getColor(requireContext(), R.color.v3_accent)
+        containerTransform(fragmentSpendBinding.fragmentBroadcastTx.unsignedTxView, fragmentSpendBinding.composeBtn)
     }
 
     private fun setUpToolbar() {
@@ -616,8 +774,8 @@ class SendFragment : Fragment() {
      *
      * An empty address or amount carries no message - the user has not
      * finished typing and does not need telling. Everything else names the
-     * problem: a malformed address, an address for the other network, or an
-     * amount beyond the spendable balance.
+     * problem: a malformed address, an address for the other network, an
+     * amount beyond the spendable balance, or no Dojo paired.
      */
     private fun showSpendBlocker(blocker: SendViewModel.SpendBlocker) {
         val addressError = when (blocker) {
@@ -625,6 +783,10 @@ class SendFragment : Fragment() {
                 getString(R.string.send_error_invalid_address)
             SendViewModel.SpendBlocker.WRONG_NETWORK ->
                 getString(R.string.send_error_wrong_network)
+            SendViewModel.SpendBlocker.DESTINATION_UNVERIFIED ->
+                getString(R.string.send_destination_unverified)
+            SendViewModel.SpendBlocker.CHANGE_IS_DESTINATION ->
+                getString(R.string.send_error_change_is_destination)
             else -> null
         }
         val amountError = when (blocker) {
@@ -642,32 +804,36 @@ class SendFragment : Fragment() {
                 getString(R.string.send_error_selection_missing)
             else -> null
         }
-        fragmentSpendBinding.toEditText.error = addressError
-        fragmentSpendBinding.btcEditTextLayout.error = amountError
-        showComposeStatus(blocker)
+        // #706/#673: both lines go to the advisory container under the
+        // amount rows, never into a field's own error slot - that grew
+        // the BTC box and pushed the amount rows out of line.
+        setAdvisory(fragmentSpendBinding.addressAdvisory, addressError)
+        setAdvisory(fragmentSpendBinding.amountAdvisory, amountError)
+        renderComposeStatus()
+    }
+
+    private fun setAdvisory(line: TextView, text: String?) {
+        line.text = text.orEmpty()
+        line.visibility = if (text.isNullOrEmpty()) View.GONE else View.VISIBLE
     }
 
     /**
-     * #612: a Dojo or prev-tx failure is not the amount's fault, so it is
-     * shown above COMPOSE with Retry instead of under BTC. It used to read
-     * "Cannot build a transaction from these inputs" with no way to retry.
-     *
-     * While a compose runs, the same row shows a spinner and
-     * [R.string.send_composing]. It waits [COMPOSING_SHOW_DELAY_MS] first,
-     * so a compose served from the prev-tx cache does not flash it.
+     * #612/#685/#706: the one status row above COMPOSE - the bar and its
+     * line while inputs and fee calculate ("Calculating...") and from the
+     * Compose tap until the review opens ("Composing..."), or the reason
+     * a Dojo or prev-tx failure stopped the compose, with Retry. A Dojo
+     * failure is not the amount's fault, so it is shown here instead of
+     * under BTC.
      */
+    private fun renderComposeStatus() {
+        showComposeStatus(viewModel.spendBlocker.value ?: SendViewModel.SpendBlocker.NONE)
+    }
+
     private fun showComposeStatus(blocker: SendViewModel.SpendBlocker) {
-        val binding = fragmentSpendBinding
-        binding.composeStatusRow.removeCallbacks(showComposing)
-        if (blocker == SendViewModel.SpendBlocker.COMPOSING) {
-            if (binding.composeStatusRow.visibility != View.VISIBLE) {
-                binding.composeStatusRow.postDelayed(showComposing, COMPOSING_SHOW_DELAY_MS)
-            } else {
-                showComposing.run()
-            }
-            return
-        }
-        val status = when (blocker) {
+        val binding = _fragmentSpendBinding ?: return
+        val failure = when (blocker) {
+            // #612: no Dojo paired speaks here, once - with the #702
+            // refusal it replaces under BTC (same state, named once).
             SendViewModel.SpendBlocker.NO_DOJO ->
                 getString(R.string.send_error_no_dojo)
             SendViewModel.SpendBlocker.DOJO_UNREACHABLE ->
@@ -676,21 +842,22 @@ class SendFragment : Fragment() {
                 getString(R.string.send_error_prev_tx_unverified)
             else -> null
         }
-        binding.composeProgress.visibility = View.GONE
-        binding.composeStatusText.text = status.orEmpty()
+        // A pending review keeps the bar up even if a validation verdict
+        // posted just before the tap lands after it and clears the flag.
+        val working = (viewModel.composing.value == true || reviewPending) && failure == null
+        binding.computingBar.visibility = if (working) View.VISIBLE else View.GONE
+        val line = when {
+            failure != null -> failure
+            working -> getString(
+                if (reviewPending) R.string.send_composing_tap else R.string.send_computing
+            )
+            else -> ""
+        }
+        binding.composeStatusText.text = line
+        binding.composeStatusText.visibility = if (line.isEmpty()) View.GONE else View.VISIBLE
+        binding.composeStatusRow.visibility = if (line.isEmpty()) View.GONE else View.VISIBLE
         binding.composeRetryBtn.visibility =
-            if (blocker.canRetry) View.VISIBLE else View.GONE
-        binding.composeStatusRow.visibility =
-            if (status != null) View.VISIBLE else View.GONE
-    }
-
-    private val showComposing = Runnable {
-        val binding = _fragmentSpendBinding ?: return@Runnable
-        if (viewModel.spendBlocker.value != SendViewModel.SpendBlocker.COMPOSING) return@Runnable
-        binding.composeProgress.visibility = View.VISIBLE
-        binding.composeStatusText.text = getString(R.string.send_composing)
-        binding.composeRetryBtn.visibility = View.GONE
-        binding.composeStatusRow.visibility = View.VISIBLE
+            if (failure != null && blocker.canRetry) View.VISIBLE else View.GONE
     }
 
     /**
@@ -714,6 +881,19 @@ class SendFragment : Fragment() {
         viewModel.pinnedOutpoints.observe(viewLifecycleOwner) { renderCoinControl() }
     }
 
+    /**
+     * #635: the destination affordance - open the own-collection
+     * picker. One sheet per tag, the coin picker's guard.
+     */
+    private fun setUpDestinationPicker() {
+        fragmentSpendBinding.destinationPickerBtn.setOnClickListener {
+            if (childFragmentManager.findFragmentByTag(DestinationPickerBottomSheet.TAG) == null) {
+                DestinationPickerBottomSheet()
+                    .show(childFragmentManager, DestinationPickerBottomSheet.TAG)
+            }
+        }
+    }
+
     private fun renderCoinControl() {
         if (_fragmentSpendBinding == null) return
         val pinned = viewModel.pinnedOutpoints.value ?: emptySet()
@@ -725,7 +905,10 @@ class SendFragment : Fragment() {
                 getString(
                     R.string.coin_picker_mode_pinned,
                     pinned.size,
-                    MonetaryUtil.getInstance().getBTCDecimalFormat(pinnedTotal ?: 0L)
+                    // #643: the pinned total rides the same display door.
+                    BalanceDisplayFormatter.formatForDisplay(
+                        pinnedTotal ?: 0L, prefsUtil.balanceDisplayMode, prefsUtil.streetMode == true
+                    )
                 )
             }
         showAvailable()
@@ -742,8 +925,12 @@ class SendFragment : Fragment() {
         } else {
             pool ?: accountSpendable
         }
+        // #643: the available figure follows the wallet's display selection
+        // through the one formatter door - street mode masks it with the rest.
         fragmentSpendBinding.fragmentComposeTx.totalBTC.text =
-            decimalFormatBTC.format(SatsAmount.toBtc(availableBalance)).toString() + " BTC"
+            BalanceDisplayFormatter.formatForDisplay(
+                availableBalance, prefsUtil.balanceDisplayMode, prefsUtil.streetMode == true
+            )
     }
 
     /**
@@ -754,8 +941,19 @@ class SendFragment : Fragment() {
      * still close if the two ever diverge.
      */
     private fun closeUnsignedScreen() {
+        // #706: Back while the review is still being built cancels the
+        // compose - nothing is on screen to transform away from.
+        if (reviewPending) {
+            reviewPending = false
+            cancelQr()
+            viewModel.endComposeTap()
+            viewModel.clearReviewedPsbt()
+            unsignedScreen.tryClose()
+            return
+        }
         // #566: the reviewed PSBT does not outlive the screen. The
         // cache file is a separate follow-up and is not deleted here.
+        cancelQr()
         viewModel.clearReviewedPsbt()
         val unsigned = fragmentSpendBinding.fragmentBroadcastTx.unsignedTxView
         val wasOpen = unsignedScreen.tryClose()
@@ -804,6 +1002,16 @@ class SendFragment : Fragment() {
             onBtcValueChanged(text)
         }
         fragmentSpendBinding.btcAddress.addTextChangedListener {
+            // #713 leg-7: the zebra re-stripe replays the field's own
+            // text as a second change - neither watcher may react to
+            // it: no label drop, no re-filing, no toast.
+            if (stripingToField) return@addTextChangedListener
+            // #644: any change to the To field drops the label with
+            // it - a label never survives onto a different address.
+            // Runs before the replay guard so a programmatic
+            // own-destination apply clears it too.
+            fragmentSpendBinding.destinationLabelEditText.setText("")
+            if (applyingOwnDestination) return@addTextChangedListener
             if (it.toString().isNotEmpty()) {
                 address = it.toString().trim()
                 if (FormatsUtil.isValidBitcoinAddress(address)) {
@@ -815,6 +1023,50 @@ class SendFragment : Fragment() {
                 }
             } else {
                 viewModel.setDestinationAddress("")
+            }
+        }
+
+        // #713 leg-7: the To field itself stripes - the address about
+        // to be paid is the one string in the wallet worth reading
+        // chunk by chunk. This second watcher re-stripes after the
+        // filing watcher above; both share the stripingToField guard,
+        // so the re-stripe's own change replays through both as a
+        // no-op. The filing watcher keeps running first: an invalid
+        // or partial address never stripes, and its error handling
+        // still speaks. The cursor keeps its offset across the
+        // re-stripe, so mid-edit keystrokes never jump. The spans only
+        // recolor - validation, compose and share all keep reading
+        // the plain string.
+        fragmentSpendBinding.btcAddress.addTextChangedListener {
+            if (stripingToField) return@addTextChangedListener
+            val current = it?.toString().orEmpty()
+            val valid = current.isNotEmpty() &&
+                FormatsUtil.isValidBitcoinAddress(current)
+            if (!ZebraStripedAddress.needsRepaint(it, valid)) {
+                return@addTextChangedListener
+            }
+            // A valid address needs the theme to stripe; clearing
+            // leftover spans on a now-invalid field does not.
+            val painted = if (valid) {
+                val host = context ?: return@addTextChangedListener
+                ZebraStripedAddress.paintField(
+                    host, current, true,
+                    fragmentSpendBinding.btcAddress.selectionStart,
+                )
+            } else {
+                ZebraStripedAddress.paintField(
+                    current, false,
+                    fragmentSpendBinding.btcAddress.selectionStart,
+                )
+            }
+            stripingToField = true
+            try {
+                fragmentSpendBinding.btcAddress.setText(painted.text)
+                if (painted.cursor >= 0) {
+                    fragmentSpendBinding.btcAddress.setSelection(painted.cursor)
+                }
+            } finally {
+                stripingToField = false
             }
         }
     }
@@ -890,6 +1142,10 @@ class SendFragment : Fragment() {
      * figure until compose reports what is actually sent.
      */
     private fun spendAvailable() {
+        // #643: use-max reads the figure out loud and fills the amount
+        // field - both leak under street mode, so the tap is a silent
+        // no-op; the masked row self-explains.
+        if (prefsUtil.streetMode == true) return
         amountSats = availableBalance
         viewModel.setSpendAll(availableBalance)
         setBtcEdit(SatsAmount.formatBtc(availableBalance))
@@ -1063,7 +1319,6 @@ class SendFragment : Fragment() {
         }
         mCollection?.let { pubKeySelector ->
             val items = pubKeySelector.pubs.filter { isPubkeyAddressOrPremix(it) }.map { it.label }.toMutableList()
-
             val adapter: ArrayAdapter<String> = ArrayAdapter(
                     requireContext(),
                     R.layout.dropdown_menu_popup_item, items
@@ -1278,15 +1533,445 @@ class SendFragment : Fragment() {
         Toast.makeText(host, host.getString(resId), Toast.LENGTH_LONG).show()
     }
 
+    /**
+     * #644 slice 1: paint the diagram as Sparrow's three zones - the
+     * inputs column, the links canvas, the outputs column - inside the
+     * card above the QR. The pure builder classifies the rows; the
+     * pure pagination splits them at Sparrow's caps (8 inputs / 6
+     * outputs) with one aggregate per overflowing side. The fee rides
+     * the outputs side as its own last branch, Sparrow's shape. The
+     * two columns and the canvas share one height, and each side lays
+     * its own real rows in equal vertical bands, so a lone row still
+     * centers mid-card and an odd-count side gets a straight middle
+     * arm.
+     *
+     * QA #666: row values follow the wallet's display selection
+     * (BTC / sats / masked), street mode masking everything - the
+     * spoken list reads the same masked strings, so TalkBack masks
+     * with the pixels; and the fee branch's curve paints amber on the
+     * canvas while the high-fee warning fires.
+     *
+     * TalkBack reads the card's contentDescription: the same rows
+     * said out loud, in paint order, so what a sighted user reads and
+     * what is spoken cannot drift.
+     */
+    private fun renderTxDiagram(diagram: TxDiagram?) {
+        if (_fragmentSpendBinding == null) return
+        val ctx = context ?: return
+        val sheet = fragmentSpendBinding.fragmentBroadcastTx
+        val inputsColumn = sheet.txDiagramInputs
+        val outputsColumn = sheet.txDiagramOutputs
+        val links = sheet.txDiagramLinks
+        val footer = sheet.txDiagramFooter
+        inputsColumn.removeAllViews()
+        outputsColumn.removeAllViews()
+        footer.visibility = View.GONE
+        footer.text = ""
+        links.setSlots(emptyList(), emptyList(), 0L)
+        if (diagram == null) {
+            TxDiagramColumnLayout.reset(sheet.txDiagramBody)
+            sheet.txDiagramCard.visibility = View.GONE
+            sheet.txDiagramCard.contentDescription = null
+            return
+        }
+        sheet.txDiagramCard.visibility = View.VISIBLE
+        val page = paginateTxDiagram(diagram)
+        val zebra = ContextCompat.getColor(ctx, R.color.md_grey_500)
+        val amber = ContextCompat.getColor(ctx, R.color.md_amber_500)
+        val spoken = mutableListOf<String>()
+
+        page.inputs.rows.forEachIndexed { index, row ->
+            val name = rowDisplayName(ctx, row)
+            val value = satsText(row.sats)
+            spoken += "$name $value"
+            inputsColumn.addView(
+                diagramRow(ctx, inputsColumn, name, value, zebra, index % 2 == 1)
+            )
+        }
+        if (page.inputs.moreCount > 0) {
+            val name = ctx.getString(R.string.send_tx_diagram_more, page.inputs.moreCount)
+            val value = satsText(page.inputs.moreSats)
+            spoken += "$name $value"
+            inputsColumn.addView(
+                diagramRow(
+                    ctx, inputsColumn, name, value, zebra,
+                    page.inputs.rows.size % 2 == 1,
+                )
+            )
+        }
+
+        page.outputs.rows.forEachIndexed { index, row ->
+            val name = rowDisplayName(ctx, row)
+            val value = satsText(row.sats)
+            spoken += "$name $value"
+            outputsColumn.addView(
+                diagramRow(
+                    ctx, outputsColumn, name, value, zebra, index % 2 == 1,
+                    address = row.address,
+                    // #699: every real output row carries its own marker - a
+                    // payment leaves the wallet, change comes home.
+                    iconRes = when (row.kind) {
+                        TxDiagramRow.Kind.CHANGE ->
+                            R.drawable.ic_tx_change_24dp
+                        TxDiagramRow.Kind.DESTINATION ->
+                            R.drawable.ic_tx_payment_24dp
+                        else -> null
+                    },
+                )
+            )
+        }
+        if (page.outputs.moreCount > 0) {
+            val name = ctx.getString(R.string.send_tx_diagram_more, page.outputs.moreCount)
+            val value = satsText(page.outputs.moreSats)
+            spoken += "$name $value"
+            outputsColumn.addView(
+                diagramRow(
+                    ctx, outputsColumn, name, value, zebra,
+                    page.outputs.rows.size % 2 == 1,
+                )
+            )
+        }
+        val feeName = ctx.getString(R.string.send_tx_diagram_fee)
+        val feeValue = satsText(page.feeSats)
+        spoken += "$feeName $feeValue"
+        outputsColumn.addView(
+            // #644 slice 3: the fee row tints amber when the fee is
+            // strictly above 10% of the payment - the same tint slot
+            // as the zebra stripes, warning color instead.
+            diagramRow(
+                ctx, outputsColumn, feeName, feeValue, amber, page.feeIsHigh,
+                iconRes = R.drawable.ic_tx_fee_24dp,
+            )
+        )
+
+        // #701: each side keeps only its real rows. The two columns
+        // and the links canvas share the taller side's height, and
+        // every real row on a side sits in an equal vertical band, so
+        // row k of m is centered at (k + 0.5) / m - the same geometry
+        // TxDiagramLinks already paints. An odd-count side (3 outputs
+        // beside 8 inputs) gets a straight middle arm. The fee is
+        // the last output slot; highlight it while the high-fee
+        // warning fires. The dot radius stays the size encoding
+        // either way.
+        val slots = linkSlotsFor(page)
+        links.setSlots(
+            slots.inputs,
+            slots.outputs,
+            slots.totalSats,
+            highlightSlot = slots.highlightSlot,
+        )
+        layoutDiagramColumns()
+
+        // #644 slice 3: the footer carries the card's closing notes -
+        // the high-fee warning and the no-change line, newline-joined
+        // when both fire. Amber while the warning fires, zebra grey
+        // otherwise; every sentence joins spoken for TalkBack.
+        val footerLines = mutableListOf<String>()
+        if (page.feeIsHigh) {
+            footerLines += ctx.getString(R.string.send_tx_diagram_fee_high)
+        }
+        if (page.spendsEntirely) {
+            footerLines += ctx.getString(R.string.send_tx_diagram_no_change)
+        }
+        footerLines.forEach { spoken += it }
+        if (footerLines.isNotEmpty()) {
+            footer.text = footerLines.joinToString("\n")
+            footer.setTextColor(if (page.feeIsHigh) amber else zebra)
+            footer.visibility = View.VISIBLE
+        }
+        sheet.txDiagramCard.contentDescription = spoken.joinToString(", ")
+    }
+
+    /**
+     * One painted row. [iconRes] rides the leading icon slot - the
+     * change marker or the fee hand. QA #666 item 3: null leaves the
+     * slot INVISIBLE - the 16dp stays reserved, so every row shares
+     * one geometry.
+     */
+    private fun diagramRow(
+        ctx: Context,
+        container: ViewGroup,
+        name: String,
+        value: String,
+        zebra: Int,
+        tinted: Boolean,
+        iconRes: Int? = null,
+        address: String? = null,
+    ): View {
+        val view = layoutInflater.inflate(R.layout.item_tx_diagram_row, container, false)
+        view.findViewById<TextView>(R.id.txDiagramRowName).text = name
+        view.findViewById<TextView>(R.id.txDiagramRowValue).text = value
+        if (tinted) {
+            view.findViewById<TextView>(R.id.txDiagramRowName).setTextColor(zebra)
+            view.findViewById<TextView>(R.id.txDiagramRowValue).setTextColor(zebra)
+        }
+        if (iconRes != null) {
+            val icon = view.findViewById<ImageView>(R.id.txDiagramRowIcon)
+            icon.visibility = View.VISIBLE
+            icon.setImageDrawable(ContextCompat.getDrawable(ctx, iconRes))
+        }
+        // #635: the tap-to-reveal zebra line - gone until the row's
+        // own tap flips it, tap toggles both ways. Street mode does
+        // not force this closed: the tap is explicit intent, the same
+        // gesture the user unmasks balances with. The spans only
+        // recolor, so the spoken string is the true plain address;
+        // announceForAccessibility says it aloud when it opens.
+        val reveal = view.findViewById<TextView>(R.id.txDiagramRowAddress)
+        if (address == null) {
+            reveal.visibility = View.GONE
+        } else {
+            reveal.text = ZebraStripedAddress.stripe(ctx, address)
+            view.setOnClickListener {
+                val opening = reveal.visibility != View.VISIBLE
+                reveal.visibility = if (opening) View.VISIBLE else View.GONE
+                if (opening) reveal.announceForAccessibility(address)
+                // Re-band both columns so a revealed address can grow
+                // the card instead of clipping, and the arms stay on
+                // the new (k + 0.5) / m centers.
+                layoutDiagramColumns()
+            }
+            // a ripple so the row reads as tappable, not accidental
+            val ripple = TypedValue()
+            ctx.theme.resolveAttribute(
+                android.R.attr.selectableItemBackground, ripple, true
+            )
+            if (ripple.resourceId != 0) {
+                view.background =
+                    ContextCompat.getDrawable(ctx, ripple.resourceId)
+            }
+        }
+        return view
+    }
+
+    /**
+     * #701: share one exact, compact height across the two side
+     * columns and the links canvas, then give every real row an equal
+     * vertical band (layout_height 0dp, weight 1, gravity
+     * center_vertical) so its center is at (k + 0.5) / m of that
+     * height. The body is sized to the taller side's natural
+     * wrap_content height, never to the ScrollView viewport - a
+     * minimumHeight plus match_parent columns grew the card until
+     * the PSBT QR was pushed off the first screen.
+     *
+     * A tap-to-reveal address remasures natural row heights and, if
+     * it needs more than its band, raises that exact height so the
+     * line is not clipped. Before the first layout (width still 0)
+     * the taller-by-count side stays wrap_content and the shorter
+     * side stretches to it, then this runs again on post.
+     */
+    private var diagramColumnLayoutPosted = false
+
+    private fun layoutDiagramColumns() {
+        if (_fragmentSpendBinding == null) return
+        val sheet = fragmentSpendBinding.fragmentBroadcastTx
+        val body = sheet.txDiagramBody
+        if (sheet.txDiagramCard.visibility != View.VISIBLE) {
+            TxDiagramColumnLayout.reset(body)
+            return
+        }
+        val inputs = sheet.txDiagramInputs
+        val outputs = sheet.txDiagramOutputs
+        val links = sheet.txDiagramLinks
+        val columnWidth = diagramColumnWidthPx(body, links)
+        if (columnWidth <= 0) {
+            layoutDiagramColumnsHeuristic(inputs, outputs)
+            if (!diagramColumnLayoutPosted) {
+                diagramColumnLayoutPosted = true
+                body.post {
+                    diagramColumnLayoutPosted = false
+                    if (_fragmentSpendBinding == null) return@post
+                    if (diagramColumnWidthPx(
+                            fragmentSpendBinding.fragmentBroadcastTx.txDiagramBody,
+                            fragmentSpendBinding.fragmentBroadcastTx.txDiagramLinks,
+                        ) > 0
+                    ) {
+                        layoutDiagramColumns()
+                    }
+                }
+            }
+            return
+        }
+        TxDiagramColumnLayout.apply(body, inputs, outputs, links, columnWidth)
+    }
+
+    /**
+     * First-layout fallback: the taller-by-count side wraps to its
+     * rows, the shorter side (and the links canvas) match that
+     * height. Equal counts both wrap, so the host cannot collapse
+     * to 0dp.
+     */
+    private fun layoutDiagramColumnsHeuristic(
+        inputs: LinearLayout,
+        outputs: LinearLayout,
+    ) {
+        when {
+            inputs.childCount > outputs.childCount -> {
+                TxDiagramColumnLayout.wrapColumn(inputs)
+                TxDiagramColumnLayout.stretchColumn(outputs)
+            }
+            outputs.childCount > inputs.childCount -> {
+                TxDiagramColumnLayout.wrapColumn(outputs)
+                TxDiagramColumnLayout.stretchColumn(inputs)
+            }
+            else -> {
+                TxDiagramColumnLayout.wrapColumn(inputs)
+                TxDiagramColumnLayout.wrapColumn(outputs)
+            }
+        }
+    }
+
+    private fun diagramColumnWidthPx(body: LinearLayout, links: View): Int {
+        val bodyWidth = body.width - body.paddingStart - body.paddingEnd
+        if (bodyWidth <= 0) return 0
+        val linksWidth = when {
+            links.width > 0 -> links.width
+            links.layoutParams.width > 0 -> links.layoutParams.width
+            else -> resources.getDimensionPixelSize(R.dimen.tx_diagram_links_width)
+        }
+        return ((bodyWidth - linksWidth) / 2).coerceAtLeast(0)
+    }
+
+    private fun rowDisplayName(ctx: Context, row: TxDiagramRow): String = when (row.kind) {
+        TxDiagramRow.Kind.INPUT ->
+            row.label ?: ctx.getString(R.string.send_tx_diagram_input, row.ordinal)
+        TxDiagramRow.Kind.DESTINATION ->
+            row.label ?: ctx.getString(R.string.send_tx_diagram_payment)
+        TxDiagramRow.Kind.CHANGE ->
+            row.label ?: ctx.getString(R.string.send_tx_diagram_change)
+    }
+
+    // QA #666 item 1 / #643: row values follow the wallet's display
+    // selection (BTC / sats / masked) through the one formatter door,
+    // so street mode masks everything here too - the same strings feed
+    // the spoken list, so TalkBack masks with the pixels.
+    // #698: the diagram rows' amounts ride the compact door - no unit
+    // suffix, no trailing zeros - so all significant digits fit beside
+    // the name.
+    private fun satsText(sats: Long): String =
+        BalanceDisplayFormatter.formatForDisplay(
+            sats,
+            prefsUtil.balanceDisplayMode,
+            prefsUtil.streetMode == true,
+            diagramStyle = true,
+        )
+
+    /**
+     * #706: the one QR build in flight, so a newer review, Back, a cleared
+     * review or the view going away cancels it. A stale build must never
+     * paint a PSBT other than the one the review holds.
+     */
+    private var qrJob: Job? = null
+
+    /** #706: cancel the QR build and empty the card. */
+    private fun cancelQr() {
+        qrJob?.cancel()
+        qrJob = null
+        _fragmentSpendBinding?.fragmentBroadcastTx?.psbtQRCode?.clear()
+    }
+
+    /**
+     * #711: paint the fingerprint line under the review QR - the
+     * bytes this QR encodes are the bytes the review exports. Not
+     * masked in street mode: a truncated SHA-256 reveals no amount,
+     * address or txid and cannot be matched to the chain, so the
+     * line stays honest in every mode.
+     */
+    private fun showPsbtFingerprint(binding: FragmentSpendBinding, bytes: ByteArray?) {
+        val line = binding.fragmentBroadcastTx.psbtFingerprintLine
+        if (bytes == null) {
+            clearPsbtFingerprintLine()
+            return
+        }
+        val text = psbtFingerprint(bytes) ?: ""
+        line.text = text
+        // TalkBack says what the line is, then the value - the bare
+        // text would read as six stray hex characters.
+        line.contentDescription = "PSBT fingerprint $text"
+        line.visibility = View.VISIBLE
+    }
+
+    /** #711: drop the fingerprint line - no review, or none to show. */
+    private fun clearPsbtFingerprintLine() {
+        _fragmentSpendBinding?.fragmentBroadcastTx?.psbtFingerprintLine?.apply {
+            text = ""
+            contentDescription = null
+            visibility = View.GONE
+        }
+    }
+
+    /** #706: the bytes the QR encodes are the bytes the review exports. */
+    private fun isReviewedPsbt(bytes: ByteArray?): Boolean =
+        bytes != null && viewModel.getPsbtBytes()?.contentEquals(bytes) == true
+
+    /**
+     * #706: the QR could not be built - too large to animate, or the
+     * encode failed. The review does not open without its QR: the bar
+     * comes down, the snapshot is dropped and the form says so.
+     */
+    private fun failReview() {
+        if (!reviewPending) return
+        reviewPending = false
+        cancelQr()
+        viewModel.endComposeTap()
+        viewModel.clearReviewedPsbt()
+        unsignedScreen.tryClose()
+        toast(R.string.send_qr_failed)
+    }
+
     private fun generateQRCode(uri: String) {
-        // Clearing the review publishes an empty string. There is no QR
-        // to draw for that, and decoding it is not a PSBT.
+        // Every emission supersedes the last build. Clearing the review
+        // publishes an empty string: nothing to draw, and decoding it is
+        // not a PSBT.
+        cancelQr()
+        // #711: no review, no fingerprint - the empty emission
+        // that closes or cancels a review lands here too.
+        clearPsbtFingerprintLine()
         if (uri.isEmpty()) return
-        viewModel.viewModelScope.launch(Dispatchers.Default) {
+        qrJob = viewModel.viewModelScope.launch(Dispatchers.Default) {
+            // #706: the decode runs here; the frame encode is off the
+            // main thread inside URQRView.
+            val bytes = try {
+                Hex.decode(uri)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            val ur = bytes?.let {
+                try {
+                    UR.fromBytes(RegistryType.CRYPTO_PSBT.type, it)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+            }
             withContext(Dispatchers.Main) {
-                fragmentSpendBinding.fragmentBroadcastTx.psbtQRCode.maxFragmentLength = 40
-                fragmentSpendBinding.fragmentBroadcastTx.psbtQRCode.fps = 5
-                fragmentSpendBinding.fragmentBroadcastTx.psbtQRCode.setContent(UR.fromBytes(RegistryType.CRYPTO_PSBT.type,Hex.decode(uri)));
+                val binding = _fragmentSpendBinding ?: return@withContext
+                // A review that moved on while this build ran is not ours
+                // to draw.
+                if (!isReviewedPsbt(bytes)) return@withContext
+                if (ur == null) {
+                    Timber.e("QR: the reviewed PSBT did not decode")
+                    failReview()
+                    return@withContext
+                }
+                // #711: the fingerprint of the bytes this QR encodes
+                // - the same verified snapshot the review exports.
+                // Paint only once the QR itself is going to draw.
+                showPsbtFingerprint(binding, bytes)
+                val qr = binding.fragmentBroadcastTx.psbtQRCode
+                // The review opens once the frames of THIS snapshot land.
+                qr.setOnFramesReadyListener {
+                    if (reviewPending && isReviewedPsbt(bytes)) {
+                        qrLanded = true
+                        openReviewWhenReady()
+                    }
+                }
+                qr.setOnFramesFailedListener { failReview() }
+                qr.maxFragmentLength = 40
+                qr.fps = 5
+                qr.setContent(ur)
             }
         }
     }
@@ -1299,7 +1984,27 @@ class SendFragment : Fragment() {
         private const val REQ_CODE_SAVE_TXT = 2
         // The fee slider's scale: slider value = (sat/vB - 1) * this.
         private const val FEE_SLIDER_MULTIPLIER = 10000
-        // #612: a compose shorter than this does not show the progress row.
-        private const val COMPOSING_SHOW_DELAY_MS = 300L
     }
 }
+
+/**
+ * #711: the short fingerprint of the reviewed PSBT bytes - SHA-256,
+ * first 6 bytes as 12 lowercase hex chars in two space-separated
+ * groups (`a3f19c 02b8e1`). It changes whenever the reviewed PSBT
+ * changes; null when there is nothing to fingerprint.
+ */
+internal fun psbtFingerprint(bytes: ByteArray?): String? {
+    if (bytes == null || bytes.isEmpty()) return null
+    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+    return buildString {
+        for (i in 0 until PSBT_FINGERPRINT_BYTES) {
+            if (i == PSBT_FINGERPRINT_BYTES / 2) append(' ')
+            // and 0xFF: a Byte formats as a signed int otherwise,
+            // so a high bit prints eight hex chars, not two.
+            append(String.format(Locale.US, "%02x", digest[i].toInt() and 0xFF))
+        }
+    }
+}
+
+/** #711: SHA-256 bytes shown - two groups of three. */
+private const val PSBT_FINGERPRINT_BYTES = 6

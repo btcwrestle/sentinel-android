@@ -66,7 +66,9 @@ class ScreenLatchTest {
         assertEquals(1, occurrences(send, "composeBtn.setOnClickListener"))
         assertTrue(send.contains("if (!unsignedScreen.tryOpen()) return@setOnClickListener"))
         assertTrue(send.contains("if (!viewModel.makeTx())"))
-        assertEquals(2, occurrences(send, "unsignedScreen.tryClose()"))
+        // Closes: the compose that produced no PSBT, Back while the
+        // review is still being built (#706), a QR that failed to build, and the open review.
+        assertEquals(4, occurrences(send, "unsignedScreen.tryClose()"))
         assertTrue(send.contains("private fun closeUnsignedScreen()"))
         // Toolbar close, system Back, and a reviewed input that was
         // spent or frozen. Not the definition, which is `closeUnsignedScreen() {`.
@@ -74,7 +76,13 @@ class ScreenLatchTest {
         assertTrue(send.contains("TransitionManager.endTransitions(sceneRoot)"))
 
         assertTrue(send.contains("if (!broadcastScreen.tryOpen()) return@setOnClickListener"))
-        assertEquals(2, occurrences(send, "broadcastScreen.tryClose()"))
+        // #635: Broadcast re-verifies the reviewed wallet before leaving.
+        // The recheck refusal and a missing host both release the latch,
+        // so the next tap is admitted instead of swallowed by a closed
+        // screen. Closes: onResume (Broadcast covered or Back), the
+        // recheck refusal, and the missing-host refusal.
+        assertTrue(send.contains("if (!viewModel.recheckReviewedInputs())"))
+        assertEquals(3, occurrences(send, "broadcastScreen.tryClose()"))
 
         assertTrue(send.contains("if (!exportMenu.tryOpen()) return@setOnClickListener"))
         assertTrue(send.contains("popup.setOnDismissListener { _ -> exportMenu.tryClose() }"))
